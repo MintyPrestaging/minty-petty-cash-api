@@ -27,6 +27,7 @@ from minty_db.models import (
 
 from core.xero_tokens import XeroToken, XeroTokenUnavailable
 from petty_cash.services import xero_cards
+from petty_cash.tests.conftest import make_entity
 from petty_cash.tests.test_settings import call, member
 
 pytestmark = pytest.mark.django_db
@@ -157,6 +158,31 @@ def test_without_a_live_connection_the_accounts_codes_and_contacts_all_stay(clie
     assert resp.json()["account_codes"] == [{"code": "400", "name": "Advertising", "selected": False},
                                             {"code": "404", "name": "Bank Fees", "selected": True}]
     assert xero.syncs == [], "Xero is never asked"
+
+
+def test_a_disconnected_company_is_never_re_connected_by_the_card(client, lists, xero):
+    """Connecting is accounts-api's callback's job (it checks who holds the organisation): the card's
+    live check may mark a company disconnected, never connected (2026-12-14's 500)."""
+    Entity.objects.filter(id=lists.entity.id).update(status="disconnected")
+
+    resp = call(client, lists, "get", "/settings/xero")
+    assert resp.status_code == 200, resp.json()
+    assert resp.json()["live"] is False and xero.syncs == []
+    assert Entity.objects.get(id=lists.entity.id).status == "disconnected"
+
+
+def test_a_disconnected_company_whose_organisation_another_company_holds_still_opens(client, lists, xero):
+    """2026-12-11 and 12-14: Xero lists the organisation because another company is connected to it;
+    re-connecting this one broke ``uq_entities_connected_xero_org`` and the card answered 500."""
+    Entity.objects.filter(id=lists.entity.id).update(status="disconnected")
+    holder = make_entity(lists.owner, name="Holder Ltd", status="connected")
+    Entity.objects.filter(id=holder.id).update(xero_org_id=ORG)
+
+    resp = call(client, lists, "get", "/settings/xero")
+    assert resp.status_code == 200, resp.json()
+    assert resp.json()["live"] is False
+    assert Entity.objects.get(id=lists.entity.id).status == "disconnected"
+    assert Entity.objects.get(id=holder.id).status == "connected"
 
 
 def test_the_mapping_is_saved_and_read_back(client, lists, xero):

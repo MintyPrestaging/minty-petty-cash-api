@@ -364,13 +364,30 @@ def test_a_system_account_line_is_refused(client, mapped, xero, threads):
     assert (resp.status_code, resp.json()) == (400, {"error": "System accounts are not allowed to be published to Xero."})
 
 
-def test_a_company_not_marked_connected_is_re_synced_from_xero(client, mapped, xero, threads):
+def test_a_disconnected_company_is_never_re_connected_and_asked_to_reconnect(client, mapped, xero, threads):
+    """Connecting is accounts-api's callback's job (it checks who holds the organisation): the publish's
+    re-sync may mark a company disconnected, never connected (2026-12-14)."""
     Entity.objects.filter(id=mapped.entity.id).update(status="disconnected")
     report, *_ = _full_day(mapped)
 
-    assert _publish(client, mapped, report.id).status_code == 202
-    assert Entity.objects.get(id=mapped.entity.id).status == "connected"
-    assert ("GET", "connections", None) in xero.calls
+    resp = _publish(client, mapped, report.id)
+    assert (resp.status_code, resp.json()) == (400, {"error": pub.RECONNECT, "reconnect": True})
+    assert Entity.objects.get(id=mapped.entity.id).status == "disconnected"
+    assert ("GET", "connections", None) not in xero.calls
+    assert Report.objects.get(id=report.id).publishing_status != "publishing" and threads == []
+
+
+def test_a_disconnected_company_whose_organisation_another_company_holds_is_asked_to_reconnect(
+        client, mapped, xero, threads):
+    Entity.objects.filter(id=mapped.entity.id).update(status="disconnected")
+    holder = make_entity(mapped.owner, name="Holder Ltd", status="connected")
+    Entity.objects.filter(id=holder.id).update(xero_org_id=ORG)
+    report, *_ = _full_day(mapped)
+
+    resp = _publish(client, mapped, report.id)
+    assert (resp.status_code, resp.json()) == (400, {"error": pub.RECONNECT, "reconnect": True})
+    assert Entity.objects.get(id=mapped.entity.id).status == "disconnected"
+    assert Entity.objects.get(id=holder.id).status == "connected" and threads == []
 
 
 def test_an_unknown_or_another_companys_report_is_404(client, mapped, xero, threads):

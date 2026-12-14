@@ -303,7 +303,9 @@ def currency_mismatch(entity_id, access_token: str, org: str) -> str | None:
 
 def sync_connection_status(entity: Entity, access_token: str) -> None:
     """The company's ``status`` from Xero's own list of connections (Flask's
-    ``sync_entity_xero_status``): connected when its organisation is listed, disconnected when not.
+    ``sync_entity_xero_status``): disconnected when its organisation is no longer listed. Never the
+    other way (2026-12-14): Xero lists an organisation another company may hold, and connecting is
+    accounts-api's callback's job, which checks the claim (``uq_entities_connected_xero_org``).
     Xero not answering keeps the status as it is (logged)."""
     try:
         response = requests.get(CONNECTIONS_URL, headers={"Authorization": f"Bearer {access_token}"}, timeout=(10, 30))
@@ -319,10 +321,7 @@ def sync_connection_status(entity: Entity, access_token: str) -> None:
     except (ValueError, AttributeError):
         logger.warning("Publish: Xero connections answer unreadable for company %s; status kept", entity.id)
         return
-    if listed and entity.status != "connected":
-        Entity.objects.filter(id=entity.id).update(status="connected", last_connected_at=timezone.now())
-        logger.info("Publish: company %s is connected in Xero; status updated", entity.id)
-    elif not listed and entity.status != "disconnected":
+    if not listed and entity.status != "disconnected":
         Entity.objects.filter(id=entity.id).update(status="disconnected")
         logger.info("Publish: company %s is no longer connected in Xero; status updated", entity.id)
 
@@ -349,9 +348,11 @@ def start_publish(entity_id, report: Report, person) -> dict:
         sentence = INCOMPLETE_CONTACTS if all(label in CONTACT_LABELS for label in missing) else INCOMPLETE
         raise PublishRefused(sentence.format(missing=", ".join(named)), 400,
                              extra={"code": "settings_incomplete", "missing": named})
+    if entity.status == "disconnected":
+        # Only accounts-api's connect makes it connected again (``sync_connection_status``).
+        logger.warning("Publish: company %s is marked disconnected; refused, reconnect asked", entity_id)
+        raise PublishRefused(RECONNECT, 400, reconnect=True)
     if entity.status != "connected":
-        if entity.status == "disconnected":
-            logger.warning("Publish: company %s is marked disconnected; trying its stored token", entity_id)
         sync_connection_status(entity, token.access_token)
     if report.status == "draft":
         raise PublishRefused(DRAFT, 409)

@@ -66,9 +66,14 @@ def newer_exists(report: Report) -> bool:
     return Report.objects.filter(entity_id=report.entity_id, transaction_date__gt=report.transaction_date).exists()
 
 
+#: The steps a reopened report keeps done: each holds saved figures. Cash Count is left to save again.
+REOPEN_DONE = ("opening", "sales", "expenses", "deposit")
+
+
 def reopen_report(report: Report, user) -> Report:
     """Turn the latest submitted (or published) report back into a draft at Opening, its figures
-    and Xero markers kept."""
+    and Xero markers kept. Opening to Bank Deposit stay done, so the stepper opens every step up to
+    Cash Count without a save; Cash Count must be saved again before Ending (user, 2026-12-15)."""
     # a cashier reopens only the reports they created; a shop manager and up anyone's (owner, 2026-11-17)
     if not can_edit_report(user, report):
         raise ReportActionRefused("You do not have permission to edit this report.", 403)
@@ -83,7 +88,7 @@ def reopen_report(report: Report, user) -> Report:
             raise ReportActionRefused(NEWER_REOPEN, 400)
         locked.status = ReportStatus.DRAFT
         locked.current_section = "opening"
-        locked.completed_sections = []
+        locked.completed_sections = list(REOPEN_DONE)
         locked.save(update_fields=["status", "current_section", "completed_sections"])
         refresh_cash_stock(locked.entity_id)
     logger.info("Report %s reopened as a draft (was_published=%s)", locked.id, bool(locked.xero_integrated))

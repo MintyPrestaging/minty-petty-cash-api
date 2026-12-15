@@ -233,7 +233,9 @@ def test_reopening_makes_the_latest_report_a_draft_from_opening(client, shop, no
     assert resp.json() == {"report_id": str(report.id), "transaction_date": D3.isoformat(), "status": "draft",
                            "next": "opening"}
     row = Report.objects.get(id=report.id)
-    assert row.status == "draft" and row.current_section == "opening" and row.completed_sections == []
+    assert row.status == "draft" and row.current_section == "opening"
+    # every step up to Cash Count opens from the stepper; Cash Count is saved again before Ending
+    assert row.completed_sections == ["opening", "sales", "expenses", "deposit"]
     assert row.closing_balance == 55  # the figures stay
     assert _stock(shop) == {}  # no submitted report left: the stock falls back
 

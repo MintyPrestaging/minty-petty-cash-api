@@ -249,6 +249,24 @@ def test_a_stale_draft_in_the_history_may_be_deleted(client, shop, flask):
     assert rows[str(stale.id)]["permissions"] == {"edit": False, "delete": True, "edit_details": False}
 
 
+def test_the_current_draft_in_the_history_may_be_deleted(client, shop, flask):
+    """The latest report still a draft: Delete in its menu, as the report's own read allows
+    (``routes/report.py``); a cashier only on a draft they created."""
+    _older(shop, days_back=1)
+    draft = _older(shop, days_back=0, status="draft", current_section="sales")
+    cashier = make_user("cashier@test.com")
+    UserEntity.objects.create(user_id=cashier.id, entity_id=shop.entity.id, role=EntityRole.CASHIER, approved=True)
+
+    def row(user=None):
+        rows = {r["id"]: r for r in _get(client, shop, **({"user": user} if user else {})).json()["reports"]}
+        return rows[str(draft.id)]["permissions"]
+
+    assert row() == {"edit": False, "delete": True, "edit_details": False}
+    assert row(cashier)["delete"] is False
+    Report.objects.filter(id=draft.id).update(created_by=cashier.id)
+    assert row(cashier)["delete"] is True
+
+
 def test_edit_details_is_offered_on_an_older_submitted_report_not_being_published(client, shop, flask):
     """The report view's Edit Details rule (``may_edit_details``), per row: details that move no
     balance may change on a submitted report older than the latest, whose own edit is Edit (reopen)

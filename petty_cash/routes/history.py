@@ -136,7 +136,7 @@ def history(request):
             "xero_removable": str(report.id) in removable,  # a delete takes its entries out of Xero
             "permissions": {
                 "edit": latest and not draft and may_edit(report),
-                "delete": ((latest and not draft) or stale) and can_delete_report(person, report)
+                "delete": (latest or stale) and can_delete_report(person, report)
                 and (not was_published(report) or may_publish),
                 # the report view's Edit Details (may_edit_details): the details that move no
                 # balance, on a submitted report older than the latest (owner, 2026-11-17)

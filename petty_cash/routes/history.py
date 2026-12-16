@@ -37,6 +37,7 @@ from core.exceptions import Refused
 from core.policy import Permission, can_delete_report, has_permission, report_edit_rule
 from petty_cash.days import entity_zone, local
 from petty_cash.money import out
+from petty_cash.people import OLD_SITE_PUBLISHER
 from petty_cash.routes.close import _iso
 from petty_cash.routes.report import _report
 from petty_cash.services import petty_cash_report_csv, report_csv
@@ -90,6 +91,17 @@ def _filters(args) -> dict:
             "start_date": days[0] if days else None, "end_date": days[1] if days else None}
 
 
+def _publisher(data: dict, report_id) -> str | None:
+    """Who published the report last: their first name; "Minty" for a publish that names nobody
+    (the old site's); None when it has no publish row or the name is unknown."""
+    if report_id not in data["publishers"]:
+        return None
+    user_id = data["publishers"][report_id]
+    if user_id is None:
+        return OLD_SITE_PUBLISHER
+    return data["first_names"].get(user_id) or None
+
+
 @router.get("/reports")
 def history(request):
     filters = _filters(request.GET)
@@ -121,7 +133,7 @@ def history(request):
             "total_sales": out(report.total_sales),
             "total_expenses": out(report.expense_total),
             "submitted_by": data["first_names"].get(report.created_by) or None,
-            "published_by": data["first_names"].get(data["publishers"].get(report.id)) or None,
+            "published_by": _publisher(data, report.id),
             "created_at": _iso(local(report.created_at, zone)),  # when the day was started - a draft's only time
             "submitted_at": _iso(local(report.submitted_at, zone)),
             "published_at": _iso(local(report.published_at, zone)),

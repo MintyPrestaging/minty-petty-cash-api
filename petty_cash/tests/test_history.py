@@ -239,6 +239,29 @@ def test_each_row_names_who_submitted_and_who_published_it(client, shop, flask):
     }
 
 
+def test_a_publish_carried_over_from_the_old_site_reads_minty(client, shop, flask):
+    """The cutover blanks the person on the old site's ``published`` rows (it held the Xero token's
+    owner, not who published; the user, 2026-12-16): such a publish reads "Minty". A later publish on
+    this site names its person again."""
+    sam = make_user("sam@test.com", first_name="Sam")
+    old = _older(shop, days_back=0, xero_integrated=True, publishing_status="completed")
+    ReportHistory.objects.create(id=uuid.uuid4(), report_id=old.id, user_id=None, action="published")
+    again = _older(shop, days_back=1, xero_integrated=True, publishing_status="completed")
+    first = ReportHistory.objects.create(id=uuid.uuid4(), report_id=again.id, user_id=None, action="published")
+    ReportHistory.objects.filter(id=first.id).update(created_at=first.created_at - timedelta(days=3))
+    ReportHistory.objects.create(id=uuid.uuid4(), report_id=again.id, user_id=sam.id, action="published")
+    edited = _older(shop, days_back=2, xero_integrated=False, publishing_status="completed")
+    ReportHistory.objects.create(id=uuid.uuid4(), report_id=edited.id, user_id=None, action="published")
+
+    rows = {r["id"]: r for r in _get(client, shop).json()["reports"]}
+
+    assert {i: r["published_by"] for i, r in rows.items()} == {
+        str(old.id): "Minty",
+        str(again.id): "Sam",
+        str(edited.id): None,  # not in Xero now: no publisher shown
+    }
+
+
 def test_a_stale_draft_in_the_history_may_be_deleted(client, shop, flask):
     """A draft dated before the last submitted day: never the latest, yet deletable (2026-10-26)."""
     _older(shop, days_back=0)

@@ -73,7 +73,8 @@ def test_every_publish_attempt_newest_first_with_who_and_when(client, shop, xero
 
 def test_old_rows_are_read_as_attempts(client, shop, xero):
     """Plain-string lists, bad JSON and the reason in the action itself (``publish_failed: ...``);
-    a row whose person is gone has no name."""
+    a failed row whose person is gone has no name, and a publish with no person - the old site's,
+    blanked at the cutover (the user, 2026-12-16) - reads "Minty"."""
     report = _report(shop, publishing_status="completed", xero_integrated=True)
     _row(report, "publish_failed: Deposit - bank account missing", at=NOW - timedelta(hours=3))
     _row(report, "publish_failed", ["Expense 'Coffee' - contact is archived in Xero"], at=NOW - timedelta(hours=2))
@@ -83,7 +84,7 @@ def test_old_rows_are_read_as_attempts(client, shop, xero):
     history = _get(client, shop, report.id).json()["history"]
 
     assert [(h["action"], h["user_name"], h["details"]) for h in history] == [
-        ("published", None, []),
+        ("published", "Minty", []),
         ("publish_failed", None, [{"text": "Plain words, not JSON", "resolved": None}]),
         ("publish_failed", None, [{"text": "Expense 'Coffee' - contact is archived in Xero", "resolved": None}]),
         ("publish_failed", None, [{"text": "Deposit - bank account missing", "resolved": None}]),

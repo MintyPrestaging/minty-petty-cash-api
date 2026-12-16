@@ -37,7 +37,8 @@ def report_history(entity_id, *, status=None, start_date=None, end_date=None, pa
     """``{reports, first_names, publishers, total_count, total_pages, latest_report_id}`` -
     ``first_names`` maps a creator's or publisher's id to their first name (one query for the page);
     ``publishers`` maps a report in Xero to who published it last (its newest ``published`` history
-    row; a report with no such row, as loaded from pettycashv2, has none)."""
+    row's person; None when that row names nobody - the old site's, blanked at the cutover; a report
+    with no such row, as loaded from pettycashv2, is not in it)."""
     reports = Report.objects.filter(entity_id=entity_id)
     if start_date and end_date:
         reports = reports.filter(transaction_date__gte=start_date, transaction_date__lte=end_date)
@@ -49,11 +50,11 @@ def report_history(entity_id, *, status=None, start_date=None, end_date=None, pa
     publishers = {}
     in_xero = [r.id for r in rows if r.xero_integrated]
     if in_xero:
-        published = (ReportHistory.objects.filter(report_id__in=in_xero, action="published", user_id__isnull=False)
+        published = (ReportHistory.objects.filter(report_id__in=in_xero, action="published")
                      .order_by("report_id", "-created_at").values_list("report_id", "user_id"))
         for report_id, user_id in published:
             publishers.setdefault(report_id, user_id)  # newest first within each report
-    people = {r.created_by for r in rows if r.created_by} | set(publishers.values())
+    people = {r.created_by for r in rows if r.created_by} | {u for u in publishers.values() if u}
     first_names = dict(User.objects.filter(id__in=people).values_list("id", "first_name"))
     # The newest day of any status, a draft included.
     latest = Report.objects.filter(entity_id=entity_id).order_by("-transaction_date").values_list("id", flat=True).first()

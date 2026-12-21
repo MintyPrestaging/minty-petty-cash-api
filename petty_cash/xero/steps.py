@@ -43,7 +43,7 @@ DEPS_CASH_SALES = [["contact", "cashsale_contact"], ["account", "cash_sale"]]
 DEPS_DISCREPANCY = [["contact", "discrepancy_contact"], ["account", "discrepancy_account"], ["account", "pettycash"]]
 DEPS_DEPOSIT = [["account", "pettycash"], ["account", "bank"]]
 DEPS_WITHDRAWAL_PERSONAL = [["contact", "director_contact"], ["account", "director"], ["account", "pettycash"]]
-DEPS_WITHDRAWAL_COMPANY = [["account", "bank"], ["account", "pettycash"]]
+DEPS_WITHDRAWAL_COMPANY = [["account", "cash_addition_bank"], ["account", "pettycash"]]
 SYSTEM_ACCOUNT_CODES = {"497"}
 #: Expenses go in batches of five with a short pause between, as Flask sends them.
 EXPENSE_BATCH = 5
@@ -227,7 +227,8 @@ def _invoice_call(run: Run, payload: dict, existing_id=None) -> requests.Respons
 
 
 def withdrawal(run: Run, report: Report, existing) -> tuple[int, int]:
-    """The cash added at the start: from the director (a transaction) or the company's bank (a transfer)."""
+    """The cash added at the start: from the director (a transaction) or the company's bank (a transfer
+    from the Cash Addition Bank Account, which may differ from the deposit's bank - 2026-12-21)."""
     day = report.transaction_date
     try:
         if report.cash_addition_type == "personal":
@@ -261,7 +262,7 @@ def withdrawal(run: Run, report: Report, existing) -> tuple[int, int]:
         if report.cash_addition_type == "company":
             made = bank_transfer(
                 run, report, day,
-                from_account=(account_for_role(run.entity.id, "bank") or {}).get("xero_account_id"),
+                from_account=(account_for_role(run.entity.id, "cash_addition_bank") or {}).get("xero_account_id"),
                 to_account=(account_for_role(run.entity.id, "pettycash") or {}).get("xero_account_id"),
                 amount=report.cash_addition, purpose="company", label="Withdrawal",
                 meta={"scope": "entity", "deps": DEPS_WITHDRAWAL_COMPANY, "module": "withdrawal_from"},

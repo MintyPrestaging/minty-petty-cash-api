@@ -51,8 +51,8 @@ def test_a_new_company(client, shop):
     assert home["xero_settings"] == {
         "complete": False,
         "missing": [
-            "Main Bank Account", "Deposit Bank Account", "Cash Sale Account", "Cash Sale Contact",
-            "Owners Account", "Owners Contact", "Discrepancy Account", "Discrepancy Bank Account",
+            "Main Bank Account", "Deposit Bank Account", "Cash Addition Bank Account", "Cash Sale Account",
+            "Cash Sale Contact", "Owners Account", "Owners Contact", "Discrepancy Account", "Discrepancy Bank Account",
             "Discrepancy Contact",
         ],
     }

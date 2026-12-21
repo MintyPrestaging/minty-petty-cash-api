@@ -44,6 +44,10 @@ def _five(entity, skip=()):
     }
     EntityPettycashSettings.objects.update_or_create(
         entity_id=entity.id, defaults={c: a.id for c, a in rows.items() if c not in skip})
+    if "cash_addition_bank_account_id" not in skip:
+        # onboarding's default (2026-12-21): cash is added from the bank it is deposited into
+        EntityPettycashSettings.objects.filter(entity_id=entity.id).update(
+            cash_addition_bank_account_id=rows["bank_account_id"].id)
 
 
 def test_the_five_accounts_are_all_daily_closing_needs(minty):
@@ -56,7 +60,8 @@ def test_a_missing_one_is_named_in_onboardings_words(minty):
     assert missing_slots(minty.entity.id) == ["Cash difference"]
     EntityPettycashSettings.objects.filter(entity_id=minty.entity.id).delete()
     assert missing_slots(minty.entity.id) == [
-        "Petty cash", "Bank you deposit into", "Cash sales", "Paid personally", "Cash difference"]
+        "Petty cash", "Bank you deposit into", "Bank you add cash from", "Cash sales", "Paid personally",
+        "Cash difference"]
 
 
 def test_the_dashboard_says_setup_is_complete(client, minty):
@@ -148,7 +153,7 @@ def test_the_card_offers_its_own_accounts_with_no_xero_call(client, minty, monke
     assert read["minty"] is True and read["live"] is False
     fields = {f["key"]: f for f in read["mapping"]}
     # contacts too, without Xero (owner, 2026-11-12), optional: an empty one leaves the stored choice
-    assert list(fields) == ["main_bank", "deposit_bank", "cashsale_account", "electronicsale_account", "deliverysale_account",
+    assert list(fields) == ["main_bank", "deposit_bank", "addition_bank", "cashsale_account", "electronicsale_account", "deliverysale_account",
                             "cashsale_contact", "owners_account",
                             "owners_contact", "discrepancy_account", "discrepancy_contact"]
     assert fields["cashsale_contact"]["kind"] == "contact" and fields["cashsale_contact"]["optional"] is True
@@ -193,6 +198,8 @@ def test_choosing_the_missing_one_completes_setup(client, minty):
 @pytest.mark.parametrize(("change", "message"), [
     ({"discrepancy_account": ""}, "Choose the Discrepancy account code."),
     ({"deposit_bank": "MAIN"}, "can't be the same"),
+    ({"addition_bank": "MAIN"}, "The Petty Cash Account and the Cash Addition Bank Account can't be the same."),
+    ({"addition_bank": ""}, "Choose the Cash Addition Bank Account."),
     ({"cashsale_account": "not-an-option"}, "Choose the Cash Sales account code from the list."),
 ])
 def test_a_mapping_that_does_not_add_up_is_refused(client, minty, change, message):
@@ -202,6 +209,21 @@ def test_a_mapping_that_does_not_add_up_is_refused(client, minty, change, messag
     body.update({k: (body["main_bank"] if v == "MAIN" else v) for k, v in change.items()})
     resp = _save(client, minty, body)
     assert resp.status_code == 422 and message in resp.json()["error"]
+
+
+def test_cash_can_be_added_from_another_of_its_own_banks(client, minty):
+    """2026-12-21 (the user): the cash addition bank may differ from the deposit bank."""
+    _five(minty.entity)
+    other = _account(minty.entity, "092", "Savings Account", "BANK", "bank")
+    fields = {f["key"]: f for f in _settings(client, minty).json()["mapping"]}
+    body = {k: f["selected"] for k, f in fields.items() if f["kind"] == "account"}
+    body["addition_bank"] = str(other.id)
+
+    resp = _save(client, minty, body)
+    assert resp.status_code == 200, resp.json()
+    row = EntityPettycashSettings.objects.get(entity_id=minty.entity.id)
+    assert row.cash_addition_bank_account_id == other.id
+    assert row.bank_account_id == AccountInfo.objects.get(entity_id=minty.entity.id, code="091").id
 
 
 def test_a_completed_publish_freezes_what_it_sent_on_each_line(shop):
@@ -257,7 +279,7 @@ def test_its_account_mapping_saves_without_a_cash_sale_account(client, minty):
     _five(minty.entity)
     row = EntityPettycashSettings.objects.get(entity_id=minty.entity.id)
     body = {"main_bank": str(row.pettycash_account_id), "deposit_bank": str(row.bank_account_id),
-            "cashsale_account": "", "owners_account": str(row.director_account_id),
+            "addition_bank": str(row.bank_account_id), "cashsale_account": "", "owners_account": str(row.director_account_id),
             "discrepancy_account": str(row.discrepancy_account_id)}
     resp = client.put(url(minty.entity.id, "/settings/xero/mapping"), body, content_type="application/json",
                       headers=headers(minty.owner.id))

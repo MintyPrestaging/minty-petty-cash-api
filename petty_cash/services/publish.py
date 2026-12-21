@@ -156,7 +156,8 @@ def stale_matches(entity: Entity, report: Report, access_token: str | None = Non
     account_ids = set(ReportExpense.objects.filter(report_id=report.id).values_list("account_id", flat=True))
     row = EntityPettycashSettings.objects.filter(entity_id=entity.id).first()
     if row is not None:
-        account_ids |= {row.pettycash_account_id, row.bank_account_id, row.cash_sale_account_id,
+        account_ids |= {row.pettycash_account_id, row.bank_account_id, row.cash_addition_bank_account_id,
+                        row.cash_sale_account_id,
                         row.director_account_id, row.discrepancy_account_id, row.discrepancy_bank_account_id,
                         row.electronic_sale_account_id, row.delivery_sale_account_id}
     account_ids.discard(None)

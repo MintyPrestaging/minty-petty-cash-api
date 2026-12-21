@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from minty_db.models import AccountInfo, Entity, EntityPettycashSettings, XeroContactSync
 
-#: The nine slots, in the dashboard's order (Flask's ``blueprints/shared/views.PETTYCASH_SLOTS``):
-#: (settings column, label, kind).
+#: The ten slots, in the dashboard's order (Flask's ``blueprints/shared/views.PETTYCASH_SLOTS``, plus
+#: the bank a company cash addition comes from - 2026-12-21, the user): (settings column, label, kind).
 PETTYCASH_SLOTS = (
     ("pettycash_account_id", "Main Bank Account", "account"),
     ("bank_account_id", "Deposit Bank Account", "account"),
+    ("cash_addition_bank_account_id", "Cash Addition Bank Account", "account"),
     ("cash_sale_account_id", "Cash Sale Account", "account"),
     ("cash_sale_contact_id", "Cash Sale Contact", "contact"),
     ("director_account_id", "Owners Account", "account"),
@@ -25,12 +26,13 @@ PETTYCASH_SLOTS = (
     ("discrepancy_contact_id", "Discrepancy Contact", "contact"),
 )
 
-#: A company keeping its books in Minty (Xero optional, 2026-11-10) needs only the five accounts
-#: daily closing uses, named as onboarding's Accounting Setup (4.5) names them. No contact: those are
+#: A company keeping its books in Minty (Xero optional, 2026-11-10) needs only the accounts daily
+#: closing uses (five, and since 2026-12-21 the bank cash is added from), named as onboarding's Accounting Setup (4.5) names them. No contact: those are
 #: Xero's; the discrepancy bank follows the petty cash account, as it does for a Xero company.
 MINTY_SLOTS = (
     ("pettycash_account_id", "Petty cash"),
     ("bank_account_id", "Bank you deposit into"),
+    ("cash_addition_bank_account_id", "Bank you add cash from"),
     ("cash_sale_account_id", "Cash sales"),
     ("director_account_id", "Paid personally"),
     ("discrepancy_account_id", "Cash difference"),
@@ -57,6 +59,8 @@ def minty_on_its_own(entity_id) -> bool:
 _ROLE_COLUMN = {
     "pettycash": "pettycash_account_id",
     "bank": "bank_account_id",
+    # a company cash addition comes from it (2026-12-21, the user); "bank" is the deposit's
+    "cash_addition_bank": "cash_addition_bank_account_id",
     "cash_sale": "cash_sale_account_id",
     "electronic_sale": "electronic_sale_account_id",
     "delivery_sale": "delivery_sale_account_id",

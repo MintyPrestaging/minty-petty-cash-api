@@ -32,7 +32,9 @@ from petty_cash.tests.test_settings import call, member
 
 pytestmark = pytest.mark.django_db
 ORG = "org-1"
-MAPPING = {"main_bank": "acc-pc", "deposit_bank": "acc-dep", "cashsale_account": "acc-sales",
+MAPPING = {"main_bank": "acc-pc", "deposit_bank": "acc-dep",
+           # the bank a company cash addition comes from (2026-12-21): may be the deposit bank
+           "addition_bank": "acc-dep", "cashsale_account": "acc-sales",
            # the other two sales accounts' codes (owner, 2026-11-17), optional
            "electronicsale_account": "acc-sales", "deliverysale_account": "acc-sales",
            "cashsale_contact": "con-1", "owners_account": "acc-owner", "owners_contact": "con-1",
@@ -94,6 +96,7 @@ def lists(shop):
     shop.entity.refresh_from_db()
     for xero_id, kind, code, name, tick in (("acc-pc", "BANK", "", "Petty Cash", None),
                                             ("acc-dep", "BANK", "", "Business Bank", None),
+                                            ("acc-cash", "BANK", "", "Cash Withdrawal Bank", None),
                                             ("acc-sales", "REVENUE", "200", "Sales", None),
                                             ("acc-owner", "CURRLIAB", "800", "Director Loan", None),
                                             ("acc-adv", "EXPENSE", "400", "Advertising", True),
@@ -120,7 +123,8 @@ def test_the_cards_read_the_lists_once_the_connection_is_live(client, lists, xer
     assert (body["live"], body["organisation"], body["mapping_saved"]) == (True, "Corner Shop Ltd", False)
     assert len(xero.syncs) == 1
     assert [f["key"] for f in body["mapping"]] == list(MAPPING)
-    assert {o["id"] for o in _field(body, "main_bank")["options"]} == {"acc-pc", "acc-dep"}
+    assert {o["id"] for o in _field(body, "main_bank")["options"]} == {"acc-pc", "acc-dep", "acc-cash"}
+    assert {o["id"] for o in _field(body, "addition_bank")["options"]} == {"acc-pc", "acc-dep", "acc-cash"}
     assert _field(body, "cashsale_contact")["options"] == [{"id": "con-1", "name": "Cash Customer"}]
     assert body["account_codes"] == [{"code": "400", "name": "Advertising", "selected": True},
                                      {"code": "404", "name": "Bank Fees", "selected": False}]
@@ -135,7 +139,8 @@ def test_without_a_live_connection_the_accounts_codes_and_contacts_all_stay(clie
     body = call(client, lists, "get", "/settings/xero").json()
     assert body["live"] is False and xero.syncs == []
     assert [f["key"] for f in body["mapping"]] == [
-        "main_bank", "deposit_bank", "cashsale_account", "electronicsale_account", "deliverysale_account", "cashsale_contact", "owners_account", "owners_contact",
+        "main_bank", "deposit_bank", "addition_bank", "cashsale_account", "electronicsale_account", "deliverysale_account",
+        "cashsale_contact", "owners_account", "owners_contact",
         "discrepancy_account", "discrepancy_contact"]
     assert {o["id"] for o in _field(body, "main_bank")["options"]} >= {"acc-pc", "acc-dep"}
     assert body["account_codes"] == [{"code": "400", "name": "Advertising", "selected": True},
@@ -197,11 +202,28 @@ def test_the_mapping_is_saved_and_read_back(client, lists, xero):
     assert call(client, lists, "put", "/settings/xero/mapping", MAPPING).json()["first_save"] is False
 
 
+def test_cash_can_be_added_from_another_bank_than_the_deposit_goes_to(client, lists, xero):
+    """2026-12-21 (the user): the cash addition bank and the deposit bank can be different - and the
+    same one stays allowed (``MAPPING`` uses the deposit bank for both)."""
+    resp = call(client, lists, "put", "/settings/xero/mapping", {**MAPPING, "addition_bank": "acc-cash"})
+
+    assert resp.status_code == 200, resp.json()
+    assert _field(resp.json(), "addition_bank")["selected"] == "acc-cash"
+    assert _field(resp.json(), "deposit_bank")["selected"] == "acc-dep"
+    saved = EntityPettycashSettings.objects.get(entity_id=lists.entity.id)
+    assert saved.cash_addition_bank_account_id == AccountInfo.objects.get(xero_account_id="acc-cash").id
+    assert saved.bank_account_id == AccountInfo.objects.get(xero_account_id="acc-dep").id
+
+
 @pytest.mark.parametrize("changes, message", [
     ({"cashsale_contact": ""}, "Choose the Cash Sales contact."),
     ({"deposit_bank": "acc-pc"}, "The Petty Cash Account and the Deposit Bank Account can't be the same. "
                                  "Choose a different one for each."),
     ({"deposit_bank": "acc-ghost"}, "Choose the Deposit Bank Account from the list."),
+    ({"addition_bank": ""}, "Choose the Cash Addition Bank Account."),
+    ({"addition_bank": "acc-pc"}, "The Petty Cash Account and the Cash Addition Bank Account can't be the same. "
+                                  "Choose a different one for each."),
+    ({"addition_bank": "acc-sales"}, "Choose the Cash Addition Bank Account from the list."),  # not a bank
     ({"owners_contact": "con-ghost"}, "Choose the Director / Responsible person from the list."),
     ({"cashsale_account": "acc-adv"}, "Choose the Cash Sales account code from the list."),  # an expense isn't a sale
 ])

@@ -48,7 +48,7 @@ SYNC_SCOPE = "xero-sync"
 SYNC_TIMEOUT = (5, 60)
 # asked of a disconnected company too (it keeps its organisation), so it never names Xero (2026-11-18)
 UNREACHABLE = "I couldn't load these settings just now. Try again in a moment."
-MAPPING_KEYS = ("main_bank", "deposit_bank", "cashsale_account", "electronicsale_account",
+MAPPING_KEYS = ("main_bank", "deposit_bank", "addition_bank", "cashsale_account", "electronicsale_account",
                 "deliverysale_account", "cashsale_contact", "owners_account", "owners_contact",
                 "discrepancy_account", "discrepancy_contact")
 #: The other two sales accounts' codes (owner, 2026-11-17: "each sales should be tied"), each shown only
@@ -62,6 +62,8 @@ COA_INCLUDED_TYPES = ("DIRECTCOSTS", "EXPENSE", "OVERHEADS", "PREPAYMENT")
 FIELDS = (
     ("main_bank", "Petty Cash Account", "account", "bank_accounts", "pettycash_account_id"),
     ("deposit_bank", "Deposit Bank Account", "account", "bank_accounts", "bank_account_id"),
+    # the bank a company cash addition comes from (2026-12-21, the user): may be the deposit bank
+    ("addition_bank", "Cash Addition Bank Account", "account", "bank_accounts", "cash_addition_bank_account_id"),
     ("cashsale_account", "Cash Sales account code", "account", "cashsale_account", "cash_sale_account_id"),
     ("electronicsale_account", "Electronic Payment sales account code", "account", "cashsale_account",
      "electronic_sale_account_id"),
@@ -301,15 +303,24 @@ def save_mapping(entity: Entity, values: dict, optional=(), skip=()) -> list[str
 
 # ---- a company keeping its books in Minty (Xero optional, 2026-11-10) ----------------------------
 
-#: The five accounts daily closing uses - the mapping's account fields, minus the discrepancy bank,
+#: The accounts daily closing uses - the mapping's account fields, minus the discrepancy bank,
 #: which follows the petty cash account.
-MINTY_KEYS = ("main_bank", "deposit_bank", "cashsale_account", "electronicsale_account", "deliverysale_account",
+MINTY_KEYS = ("main_bank", "deposit_bank", "addition_bank", "cashsale_account", "electronicsale_account", "deliverysale_account",
               "owners_account", "discrepancy_account")
 #: The three contacts, chosen without Xero too (owner, 2026-11-12: contacts are never blocked behind
 #: Xero). Optional there: an empty one leaves the stored choice as it is.
 CONTACT_KEYS = ("cashsale_contact", "owners_contact", "discrepancy_contact")
 #: Optional for a company banking all its sales (``xero_settings.banks_all_sales``).
 CASH_SALE_KEYS = ("cashsale_account", "cashsale_contact")
+
+
+def same_bank(values: dict) -> str | None:
+    """A bank the petty cash account can't share: a transfer from or to itself (Xero refuses it). The
+    cash addition bank and the deposit bank may be one (2026-12-21, the user)."""
+    for key, label in (("deposit_bank", "Deposit Bank Account"), ("addition_bank", "Cash Addition Bank Account")):
+        if values["main_bank"] == values[key]:
+            return f"The Petty Cash Account and the {label} can't be the same. Choose a different one for each."
+    return None
 
 
 def _minty_options(entity_id) -> dict[str, list[dict]]:
@@ -385,9 +396,9 @@ def minty_save(entity: Entity, body: dict, may_edit: bool) -> tuple[dict, int]:
     missing = [labels[key] for key in MINTY_KEYS if not values[key] and key not in optional]
     if missing:
         return {"error": " ".join(f"Choose the {label}." for label in missing)}, 422
-    if values["main_bank"] == values["deposit_bank"]:
-        return {"error": "The Petty Cash Account and the Deposit Bank Account can't be the same. "
-                         "Choose a different one for each."}, 422
+    problem = same_bank(values)
+    if problem:
+        return {"error": problem}, 422
     options = {**_minty_options(entity.id), "contacts": _contact_options(entity.id)}
     current = EntityPettycashSettings.objects.filter(entity_id=entity.id).first()
     resolved, not_offered = {}, []
@@ -508,9 +519,9 @@ def answer(entity_id, action: str, body, *, may_edit: bool) -> tuple[dict, int]:
     missing = [labels[key] for key in MAPPING_KEYS if not values[key] and key not in optional]
     if missing:
         return {"error": " ".join(f"Choose the {label}." for label in missing)}, 422
-    if values["main_bank"] == values["deposit_bank"]:
-        return {"error": "The Petty Cash Account and the Deposit Bank Account can't be the same. "
-                         "Choose a different one for each."}, 422
+    problem = same_bank(values)
+    if problem:
+        return {"error": problem}, 422
     values["discrepancy_bank"] = values["main_bank"]  # it mirrors the Petty Cash Account
     not_offered = unoffered(entity.id, values)
     if not_offered:

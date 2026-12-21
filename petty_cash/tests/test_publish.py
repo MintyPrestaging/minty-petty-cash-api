@@ -170,7 +170,7 @@ def threads(monkeypatch) -> list:
 
 @pytest.fixture
 def mapped(shop):
-    """A company connected to Xero with all nine Petty Cash slots mapped."""
+    """A company connected to Xero with all ten Petty Cash slots mapped."""
     Entity.objects.filter(id=shop.entity.id).update(xero_org_id=ORG, status="connected")
     shop.entity.refresh_from_db()
 
@@ -184,6 +184,8 @@ def mapped(shop):
     EntityPettycashSettings.objects.create(
         entity_id=shop.entity.id,
         pettycash_account_id=account("091", "Petty Cash").id, bank_account_id=account("090", "Deposit Bank").id,
+        # cash is added from another bank than the deposit goes to (2026-12-21)
+        cash_addition_bank_account_id=account("093", "Cash Withdrawal Bank").id,
         cash_sale_account_id=account("200", "Sales", "REVENUE").id,
         director_account_id=account("880", "Director", "EQUITY").id,
         discrepancy_account_id=account("420", "Cash Over Short", "EXPENSE").id,
@@ -325,12 +327,12 @@ def test_incomplete_xero_settings_are_refused(client, shop, xero, threads):
     resp = _publish(client, shop, report.id)
     assert resp.status_code == 400
     assert resp.json() == {
-        "error": "Finish Petty Cash Settings before publishing: Main Bank Account, Deposit Bank Account, Cash Sale "
-                 "Account, Cash Sales contact, Owners Account, Director / Responsible person, Discrepancy Account, "
+        "error": "Finish Petty Cash Settings before publishing: Main Bank Account, Deposit Bank Account, Cash "
+                 "Addition Bank Account, Cash Sale Account, Cash Sales contact, Owners Account, Director / Responsible person, Discrepancy Account, "
                  "Discrepancy Bank Account, Discrepancy contact.",
         "code": "settings_incomplete",
-        "missing": ["Main Bank Account", "Deposit Bank Account", "Cash Sale Account", "Cash Sales contact",
-                    "Owners Account", "Director / Responsible person", "Discrepancy Account",
+        "missing": ["Main Bank Account", "Deposit Bank Account", "Cash Addition Bank Account", "Cash Sale Account",
+                    "Cash Sales contact", "Owners Account", "Director / Responsible person", "Discrepancy Account",
                     "Discrepancy Bank Account", "Discrepancy contact"]}
 
 
@@ -423,13 +425,15 @@ def test_a_whole_day_goes_into_xero_and_the_report_reads_published(mapped, xero)
         ("published", mapped.owner.id)]
 
     withdrawal, deposit = xero.sent("POST", "BankTransfers")
+    # a company cash addition comes from the cash addition bank; the deposit goes to the deposit bank
     assert withdrawal == {"BankTransfers": [{
-        "FromBankAccount": {"AccountID": "acc-090", "CurrencyCode": "HKD"},
+        "FromBankAccount": {"AccountID": "acc-093", "CurrencyCode": "HKD"},
         "ToBankAccount": {"AccountID": "acc-091", "CurrencyCode": "HKD"},
         "Date": D3.isoformat(), "Amount": 50.0, "Reference": f"MT{D3:%Y%m%d}Withdrawal"}]}
     assert deposit["BankTransfers"][0]["Reference"] == f"MT{D3:%Y%m%d}Deposit"
     assert (deposit["BankTransfers"][0]["FromBankAccount"]["AccountID"], deposit["BankTransfers"][0]["Amount"]) == (
         "acc-091", 150.0)
+    assert deposit["BankTransfers"][0]["ToBankAccount"]["AccountID"] == "acc-090"
 
     invoice, = xero.sent("PUT", "Invoices")
     assert invoice["Invoices"][0]["Contact"] == {"ContactID": "con-cash"}

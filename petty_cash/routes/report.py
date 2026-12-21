@@ -145,7 +145,7 @@ def _opening_safe_box(entity_id, report: Report) -> Decimal:
 def report_payload(request, report: Report) -> dict:
     """The Daily Report as ``GET /reports/{id}`` answers it (the edits answer it too)."""
     entity_id, user = request.company.id, request.auth_user
-    facts = report_facts(report)
+    facts = report_facts(report, user)
     label, tone = report_status(report)
     figures = report_figures(report, entity_id)
     expense_lines = list(lines(report.id))

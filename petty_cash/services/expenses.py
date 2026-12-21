@@ -391,7 +391,7 @@ def save_expenses_step(report: Report, action_type: str, user, opened=NOT_SENT) 
     another ``edit_version`` raises ``StepAlreadySaved`` (owner's decisions doc R2, 2026-11-19);
     the lines themselves never touch the version, so two people's lines both stay."""
     locked = Report.objects.select_for_update().get(id=report.id)
-    check_version(locked, opened)
+    check_version(locked, opened, user)
     update_draft_progress(locked, action_type, "expenses", "deposit")
     mark_saved(locked, user)
     locked.save()

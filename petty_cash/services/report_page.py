@@ -11,20 +11,25 @@ from minty_db.models import (
     ReportExpenseAttachment,
     User,
 )
+from minty_shared.staff import SUPPORT_LABEL, hides
 
 from petty_cash.days import entity_zone, local
 from petty_cash.money import cents
+from petty_cash.people import NAME_FIELDS
 from petty_cash.services import chart_view
 from petty_cash.services.reports import till_total
 
 
-def _submitter(report: Report) -> str | None:
-    """"First Last" of the report's creator, or None (Flask looked the creator up by username)."""
+def _submitter(report: Report, viewer) -> str | None:
+    """"First Last" of the report's creator, or None (Flask looked the creator up by username);
+    "Minty Support" for one of Minty's team seen by a customer (``viewer`` None = a customer)."""
     if not report.created_by:
         return None
-    user = User.objects.filter(id=report.created_by).first()
+    user = User.objects.filter(id=report.created_by).only(*NAME_FIELDS).first()
     if user is None:
         return None
+    if hides(viewer, user):
+        return SUPPORT_LABEL
     return " ".join(p for p in ((user.first_name or "").strip(), (user.last_name or "").strip()) if p) or None
 
 
@@ -49,11 +54,12 @@ def _expense_lines(report_id) -> list[dict]:
     ]
 
 
-def report_facts(report: Report) -> dict:
+def report_facts(report: Report, viewer) -> dict:
+    """``viewer``: the request's own user row, None on the share link (always a customer's view)."""
     zone = entity_zone(report.entity_id)
     return {
         "expenses": _expense_lines(report.id),
-        "submitted_by": _submitter(report),
+        "submitted_by": _submitter(report, viewer),
         "submitted_at": local(report.submitted_at, zone),
         "published_at": local(report.published_at, zone),
         "publishing_status": str(report.publishing_status) if report.publishing_status else None,

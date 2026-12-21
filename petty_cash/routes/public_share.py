@@ -81,7 +81,7 @@ def shared_report(request, share_path: str):
 
 def shared_payload(link, entity, report) -> dict:
     entity_id = str(entity.id)
-    facts = report_facts(report)
+    facts = report_facts(report, None)  # nobody signs in: the customer's view (Minty's team hidden)
     label, tone = report_status(report)
     figures = report_figures(report, entity_id)
     expense_lines = list(lines(report.id))

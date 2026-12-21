@@ -157,7 +157,8 @@ the report's `updated_at`.
   `edit_version` (Opening's is null before the day has a report), and each step's `PUT` carries it
   back. Under the row lock a different version is 409 `{error: "This step was already saved by
   {name} at {time}", saved, next}` (`services/reports.py::check_version`): `{name}` is the last
-  saver's first and last name, else their email (`people.display_name`); `{time}` is the report's
+  saver's first and last name, else their email (`people.display_name`) - "Minty Support" when the
+  saver is one of Minty's team and the person saving is not (below); `{time}` is the report's
   `updated_at` on the entity's clock (Hong Kong's before 2026-12-12) (`14:05`); `saved` is that step's
   read as its `GET` answers now; `next` the step after it (`sales`, `expenses`, `deposit`,
   `cash_count`, `ending`). A save on the current version applies and moves the version on, with
@@ -170,6 +171,27 @@ the report's `updated_at`.
   that is not a whole number of 0 or more is 422 ("This step's version doesn't look right. Reload
   the page, then save again."); null is 422 on every step but Opening.
 - Tests: `test_two_people.py`.
+
+## Minty's team, hidden from customers (owner, 2026-12-21)
+
+People whose `email`, `username` or `xero_email` is on `@oliveandvinehk.com` or `@dailyminty.com`
+(exact domain, case ignored; `minty_shared.staff`, minty-shared v0.37) are Minty's team. A customer
+(a viewer on neither domain) never sees one of them: wherever a record names them the answer says
+**"Minty Support"**, never their name or email; the team see the real names as before. The viewer is
+the request's own user row (`request.auth_user`, loaded by the door), never anything the client
+sends. Nothing stored changes. Every name goes through `petty_cash/people.py`'s `shown_name` /
+`shown_first_name` (`NAME_FIELDS`: the name and address columns, read in the same query):
+
+- `GET /home` - `latest.submitter_first_name` and each published day's `submitter_first_name`; and
+  `user_count` leaves the team out for a customer (`dashboard.member_count`, `staff_q` in SQL).
+- `GET /reports` - `submitted_by`, `published_by` and the Updated badge's `changes.items[].by`.
+- `GET /reports/{id}/history` - `user_name`.
+- `GET /reports/{id}`, `GET /reports/{id}/outcome` - `submitted_by` (`report_page.report_facts`).
+- The public share read - `submitted_by`: nobody signs in, so always the customer's view.
+- A step save's 409 "This step was already saved by {name}" - the person saving is the viewer.
+
+Petty cash lists no members or people itself (the Users tab is minty-web's, through accounts-api),
+so there is nothing here to leave out by id.
 
 ## What this service writes
 
@@ -193,6 +215,7 @@ The day's report and what hangs off it - `report`, `share_link`, and on delete `
 | `petty_cash/tests/test_report_edits.py` | the three edits: Flask's `tests/test_report_edits_state.py` and the edits section of `test_petty_cash_api_report.py`, restated - `edit_details`/`options`, an older report, the 403/404/409s, the reason's rules, the withdrawal, a line's supplier/account/description, the receipt's checks and replacement (old file after the commit, kept while another line links it, the new upload removed on a failed edit) |
 | `petty_cash/tests/test_report.py` | the Daily Report, reopen, delete (every table it empties, receipts after the commit) and the share link (its token checked the way Flask's public page checks it) |
 | `petty_cash/tests/test_public_share.py` | the public share read: the answer and what it leaves out, the headers, every refusal (404s, the forged token removed, the mismatched one kept, the 410 that removes), a generic 500, the secret in no log, `verify_share_token` = Flask's, and that it is the ONLY operation without the door |
+| `petty_cash/tests/test_staff_hidden.py` | Minty's team hidden from customers (owner, 2026-12-21): "Minty Support" and no team address for a customer in the history list, the Updated badge, the dashboard (and its user count), the publish History, the Daily Report, the outcome, the share link and the "already saved by" 409 (a team member by Xero address alone too); the team see the real names |
 | `petty_cash/tests/test_door.py` | every door check and its sentence, CORS and `no-store` on refusals, the preflight, the hub's origin, a JSON 404, `/healthz` |
 | `petty_cash/tests/test_cors_origins.py` | `settings.py`'s CORS default (the Petty Cash app and the hub) and its override, in a fresh interpreter |
 | `petty_cash/tests/test_two_people.py` | two people on one report (R1/R2, 2026-11-19): the day started twice (a page read before the report existed, and the race the unique key turns away), a stale save on each step refused with who, when, the saved values and the next step and nothing written, a current save moving the version on, lines that neither need nor move it, no version = unchecked, a bad version 422, a saver with no name named by email |

@@ -172,7 +172,7 @@ def _log_count(report, user, total):
 def save_deposit(report: Report, user, amount, action_type: str, opened=NOT_SENT) -> Report:
     with transaction.atomic():
         locked = Report.objects.select_for_update().get(id=report.id)
-        check_version(locked, opened)
+        check_version(locked, opened, user)
         stored = _apply_deposit(locked, user, amount, action_type)
         mark_saved(locked, user)
         locked.save()
@@ -184,7 +184,7 @@ def save_cash_count(report: Report, user, counts: dict, safe_box, reason: str, a
                     opened=NOT_SENT) -> Report:
     with transaction.atomic():
         locked = Report.objects.select_for_update().get(id=report.id)
-        check_version(locked, opened)
+        check_version(locked, opened, user)
         total = _apply_count(locked, user, counts, safe_box, reason, action_type)
         mark_saved(locked, user)
         locked.save()
@@ -198,7 +198,7 @@ def save_deposit_and_count(report: Report, user, deposit, counts: dict, safe_box
     either writes nothing. Save & Next marks both done."""
     with transaction.atomic():
         locked = Report.objects.select_for_update().get(id=report.id)
-        check_version(locked, opened)
+        check_version(locked, opened, user)
         stored = _apply_deposit(locked, user, deposit, action_type)
         total = _apply_count(locked, user, counts, safe_box, reason, action_type)
         mark_saved(locked, user)

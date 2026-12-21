@@ -384,7 +384,7 @@ def save_opening(entity_id, user, day, opening_balance: Decimal, cash_addition: 
         if opened is None:
             raise ReportStarted(draft)
         draft = Report.objects.select_for_update().get(id=draft.id)
-        check_version(draft, opened)
+        check_version(draft, opened, user)
         draft.created_by = user.id  # Flask's ``uploaded_by = username``: the last editor
         draft.opening_balance = opening_balance
         draft.cash_addition = cash_addition

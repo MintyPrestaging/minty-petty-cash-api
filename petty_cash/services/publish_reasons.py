@@ -43,7 +43,7 @@ from minty_db.models import (
 
 from core.xero_tokens import XeroTokenUnavailable, xero_token
 from petty_cash.days import entity_zone, local
-from petty_cash.people import OLD_SITE_PUBLISHER, display_name
+from petty_cash.people import OLD_SITE_PUBLISHER, shown_name
 from petty_cash.services.xero_settings import account_for_role, contact_for_role
 from petty_cash.xero.errors import PublishFailureReason
 from petty_cash.xero.steps import DEPS_CASH_SALES, DEPS_DEPOSIT, DEPS_DISCREPANCY
@@ -266,9 +266,10 @@ def _attempts(report_id):
             .order_by("-created_at", "-id"))
 
 
-def publish_history(entity_id, report: Report) -> list[dict]:
+def publish_history(entity_id, report: Report, viewer) -> list[dict]:
     """``[{at, user_name, action, details}]``, newest first: ``at`` on the entity's clock (ISO),
-    ``user_name`` "First Last" (a publish naming nobody: "Minty", the old site's; a failure: None), ``action`` "published" or
+    ``user_name`` "First Last" as ``viewer`` may see it ("Minty Support" for Minty's team to a
+    customer; a publish naming nobody: "Minty", the old site's; a failure: None), ``action`` "published" or
     "publish_failed", ``details`` a failure's ``[{text, resolved}]``. ``resolved`` is the re-check
     (``annotate``) on the newest failed attempt while the report is still failed, else None - not
     re-checked, so Xero is asked about one attempt at most."""
@@ -288,7 +289,7 @@ def publish_history(entity_id, report: Report) -> list[dict]:
         history.append({
             "at": local(row.created_at, zone).isoformat() if row.created_at else None,
             # a publish that names nobody is the old site's, blanked at the cutover: "Minty"
-            "user_name": display_name(row.user) if row.user else (
+            "user_name": shown_name(viewer, row.user) if row.user else (
                 OLD_SITE_PUBLISHER if row.action == PUBLISHED else None),
             "action": PUBLISHED if row.action == PUBLISHED else PUBLISH_FAILED,
             "details": details,

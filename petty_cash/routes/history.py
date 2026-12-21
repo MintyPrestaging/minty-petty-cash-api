@@ -106,14 +106,14 @@ def _publisher(data: dict, report_id) -> str | None:
 def history(request):
     filters = _filters(request.GET)
     entity_id, person = request.company.id, request.auth_user
-    data = report_history(entity_id, **filters)
+    data = report_history(entity_id, person, **filters)
     may_edit = report_edit_rule(person, entity_id)  # a cashier: only their own reports
     # report_actions.may_delete, its publish right read once: a report in Xero needs accountant and up
     may_publish = has_permission(person, Permission.REPORT_PUBLISH, entity_id)
     removable = recorded_reports([r.id for r in data["reports"]], current_org(entity_id))
     latest_id = data["latest_report_id"]
     last = last_submitted(entity_id)  # a draft dated before it is stale: deletable, never latest
-    changes = changes_since_publish(data["reports"])  # the Updated badge's (i), one query
+    changes = changes_since_publish(data["reports"], person)  # the Updated badge's (i), one query
     zone = entity_zone(entity_id)
 
     rows = []
@@ -172,7 +172,7 @@ def history(request):
 @router.get("/reports/{report_id}/history")
 def publish_attempts(request, report_id: str):
     report = _report(request, report_id)
-    return {"history": publish_history(request.company.id, report)}
+    return {"history": publish_history(request.company.id, report, request.auth_user)}
 
 
 def _export_reports(request, entity_id):

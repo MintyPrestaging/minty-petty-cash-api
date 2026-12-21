@@ -99,7 +99,7 @@ def close_page(request):
     day = query_day(request, required=True)
     draft = _draft_or_refusal(entity_id, day)
 
-    facts = report_facts(draft)
+    facts = report_facts(draft, request.auth_user)
     methods = [m for m in page_methods(entity_id, draft.id) if m["value_name"] != CASH_VALUE_NAME]
     lines = facts["expenses"]
     problem = submit_problem(draft)
@@ -172,7 +172,7 @@ def report_outcome(request, report_id: str):
     report = Report.objects.filter(id=report_id).first()
     if report is None or str(report.entity_id) != str(entity_id) or not can_view_report(request.auth_user, report):
         raise Refused(NOT_FOUND, 404)
-    facts = report_facts(report)
+    facts = report_facts(report, request.auth_user)
     status = str(report.status)
     return {
         "report_id": str(report.id),

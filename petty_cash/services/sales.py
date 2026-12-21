@@ -176,7 +176,7 @@ def save_sales(entity_id, user, draft: Report, amounts: dict, action_type: str, 
     balance, the progress and a history line - one transaction. A save opened from another
     ``edit_version`` (``opened``) raises ``StepAlreadySaved`` before anything is written."""
     draft = Report.objects.select_for_update().get(id=draft.id)
-    check_version(draft, opened)
+    check_version(draft, opened, user)
     draft.created_by = user.id
     cash = cents(amounts.get(CASH_VALUE_NAME) or 0)
     draft.cashsale_total = cash

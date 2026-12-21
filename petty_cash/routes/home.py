@@ -27,12 +27,12 @@ NOT_ALLOWED = "You don't have permission to change this entity's reports."
 
 
 def home_payload(entity_id: str, person) -> dict:
-    state = dashboard_state(entity_id)
+    state = dashboard_state(entity_id, person)
     latest, draft = state["latest"], state["draft"]
     return {
         "server_today": state["server_today"],
         # Quick Actions' "N users": the company's approved members (Flask's page always said 1).
-        "user_count": member_count(entity_id),
+        "user_count": member_count(entity_id, person),
         "currency_code": state["currency_code"],
         "latest": {
             "date": iso(latest["date"]),

@@ -12,6 +12,7 @@ from minty_db.enums import ReportStatus
 from minty_db.models import Report, ReportHistory, User
 
 from petty_cash.days import entity_zone, local
+from petty_cash.people import NAME_FIELDS, shown_first_name
 
 #: The history page's filter chips -> the Status pills each keeps (``report_page.report_status``).
 STATUS_FILTERS = ("draft", "submitted", "published", "failed")
@@ -33,9 +34,10 @@ def _status_q(status: str) -> Q:
     }[status]
 
 
-def report_history(entity_id, *, status=None, start_date=None, end_date=None, page=1, per_page=10) -> dict:
+def report_history(entity_id, viewer, *, status=None, start_date=None, end_date=None, page=1, per_page=10) -> dict:
     """``{reports, first_names, publishers, total_count, total_pages, latest_report_id}`` -
-    ``first_names`` maps a creator's or publisher's id to their first name (one query for the page);
+    ``first_names`` maps a creator's or publisher's id to their first name as ``viewer`` may see it
+    ("Minty Support" for Minty's team to a customer; one query for the page);
     ``publishers`` maps a report in Xero to who published it last (its newest ``published`` history
     row's person; None when that row names nobody - the old site's, blanked at the cutover; a report
     with no such row, as loaded from pettycashv2, is not in it)."""
@@ -55,7 +57,7 @@ def report_history(entity_id, *, status=None, start_date=None, end_date=None, pa
         for report_id, user_id in published:
             publishers.setdefault(report_id, user_id)  # newest first within each report
     people = {r.created_by for r in rows if r.created_by} | {u for u in publishers.values() if u}
-    first_names = dict(User.objects.filter(id__in=people).values_list("id", "first_name"))
+    first_names = {u.id: shown_first_name(viewer, u) for u in User.objects.filter(id__in=people).only(*NAME_FIELDS)}
     # The newest day of any status, a draft included.
     latest = Report.objects.filter(entity_id=entity_id).order_by("-transaction_date").values_list("id", flat=True).first()
     return {"reports": rows, "first_names": first_names, "publishers": publishers, "total_count": total_count, "total_pages": total_pages,
@@ -100,10 +102,11 @@ def change_text(field: str | None, old: str | None, new: str | None) -> str:
     return field.replace("_", " ").capitalize() + " changed"
 
 
-def changes_since_publish(reports) -> dict:
+def changes_since_publish(reports, viewer) -> dict:
     """``{report id: {items: [{text, by, at}], more}}`` for the rows that read "Updated": the
     history lines written since the report's last publish (``published_at``), newest first - one
-    query for the page. ``by`` is a first name (None when the line names nobody), ``at`` on the
+    query for the page. ``by`` is a first name as ``viewer`` may see it ("Minty Support" for
+    Minty's team to a customer; None when the line names nobody), ``at`` on the
     entity's clock (ISO)."""
     updated = [r for r in reports if r.publishing_status == "completed" and not r.xero_integrated
                and str(r.status or "submitted") != "draft"]
@@ -126,7 +129,7 @@ def changes_since_publish(reports) -> dict:
             continue
         entry["items"].append({
             "text": change_text(line.field_changed, line.old_value, line.new_value),
-            "by": (line.user.first_name or None) if line.user else None,
+            "by": shown_first_name(viewer, line.user) if line.user else None,
             "at": local(line.created_at, zone).isoformat() if line.created_at else None,
         })
     return answer

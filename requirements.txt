@@ -16,7 +16,7 @@ requests>=2.28,<3.0
 minty-shared[storage,ai,jwt,images] @ https://github.com/minty-live/minty-shared-py/archive/refs/tags/v0.35.tar.gz
 # The schema's models (every table, generated from 01_schema_rebased.sql) and the test-database
 # builder. An immutable tag, pinned by archive like minty-shared.
-minty-db @ https://github.com/minty-live/minty-db/archive/refs/tags/v0.35.tar.gz
+minty-db @ https://github.com/minty-live/minty-db/archive/refs/tags/v0.37.tar.gz
 # Receipts: B2 through the S3 API (minty_shared.storage), stored as uploaded.
 boto3>=1.35,<2.0
 

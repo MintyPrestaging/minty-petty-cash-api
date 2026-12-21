@@ -30,8 +30,8 @@ CASH_VALUE_NAME = "cash_sales"
 
 #: Which lists the pages show (owner, 2026-11-11; onboarding's step 5 asks the same):
 #: Restaurant & Food takes Electronic and Delivery; a retail shop, a service or a general business
-#: takes one Non-cash list (its methods are stored as electronic). A company from before onboarding
-#: asked the business type keeps both.
+#: takes one Non-cash list (its methods are stored as electronic). "None of these" ('other') and a
+#: company from before onboarding asked the business type (backfilled to 'other') keep both.
 NON_CASH_BUSINESSES = ("retail", "service", "general")
 
 
@@ -45,7 +45,7 @@ def sales_parts(entity_id) -> dict:
     """Which of the page's three parts the company takes - onboarding's sales accounts (owner,
     2026-11-17; Figma 464:73 row 3). Cash Sales is the cash answer (NULL counts as yes); Electronic
     Payments and Delivery Sales are the company's ticks (minty-db v0.11), NULL until chosen, when the
-    business type picks: Restaurant & Food and no type both, a retail shop, a service or a general
+    business type picks: Restaurant & Food and 'other' (or no type) both, a retail shop, a service or a general
     business Electronic (its Non-cash list) only. minty-onboarding-api's ``sales_ticks`` says the same."""
     row = (
         Entity.objects.filter(id=entity_id)
@@ -54,9 +54,10 @@ def sales_parts(entity_id) -> dict:
         or {}
     )
     electronic, delivery = row.get("sells_electronic"), row.get("sells_delivery")
-    # "None of these" (no type, the question answered): Cash Sales only until chosen (owner,
-    # 2026-11-18). A company from before the questions (no answer either) keeps every part.
-    none_of_these = row.get("business_type") is None and row.get("uses_sales_cash") is not None
+    # "None of these" ('other' since minty-db v0.37; NULL before, still read so while onboarding), the
+    # question answered: Cash Sales only until chosen (owner, 2026-11-18). A company from before the
+    # questions (backfilled to 'other', no cash answer) keeps every part.
+    none_of_these = row.get("business_type") in ("other", None) and row.get("uses_sales_cash") is not None
     return {
         "cash": row.get("uses_sales_cash") is not False,
         "electronic": (not none_of_these) if electronic is None else electronic,

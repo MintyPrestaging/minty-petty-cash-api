@@ -85,6 +85,8 @@ def make_entity(owner, *, name="Acme Shop", role=EntityRole.ADMIN, status=Entity
     entity = Entity.objects.create(
         id=uuid.uuid4(), name=name, status=status, currency_id=currency.id,
         country_code=country.country_code,
+        # a live company always has a business type (minty-db v0.37); 'other' reads as no type did
+        business_type=None if status == EntityStatus.ONBOARDING else "other",
     )
     UserEntity.objects.create(user_id=owner.id, entity_id=entity.id, role=role, approved=True)
     EntityFunctionMap.objects.create(

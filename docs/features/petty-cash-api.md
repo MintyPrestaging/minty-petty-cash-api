@@ -71,7 +71,8 @@ Each row's request, answer and refusals are Flask's, as its `docs/features/petty
 How the pages group a company's sales methods follows its business type, as onboarding's step 5
 does (`services/sales.py::sales_groups`): `non_cash` for a retail shop, a service or a general
 business (one Non-cash list; its methods are stored as `electronic`), `electronic_delivery` for
-Restaurant & Food and for a company onboarding never asked (`business_type` NULL). It is sent as
+Restaurant & Food and for "None of these" (`business_type` `other`, minty-db v0.37; NULL only
+while onboarding). It is sent as
 `groups` in `GET /reports/sales`, in the close read's and the Daily Report's `sales` (so the public
 share page has it too), and as `sales_groups` in `GET /settings`. The stored methods are unchanged:
 a Non-cash company that has delivery methods still gets them back, and the apps show them inside
@@ -82,8 +83,8 @@ Non-cash. Tests: `test_sales.py::test_the_lists_follow_the_business_type`, and t
 3).** `GET /reports/sales` sends `parts: {cash, electronic, delivery}` (`services/sales.py::sales_parts`):
 Cash Sales is the cash answer (`uses_sales_cash`, NULL = yes); Electronic Payments and Delivery Sales
 are `entities.sells_electronic`/`sells_delivery` (minty-db v0.11), NULL = the business type picks
-(Restaurant & Food both, retail/service/general Electronic only, "None of these" neither - owner
-2026-11-18; a company from before the questions every part) - minty-onboarding-api's
+(Restaurant & Food both, retail/service/general Electronic only, "None of these" (`other`) neither -
+owner 2026-11-18; a company from before the questions, `other` with no cash answer, every part) - minty-onboarding-api's
 `sales_ticks` says the same. A method of a part that is off gets no field and no row on save
 (`shown(method, parts)`); a Non-cash company with no Delivery part keeps its delivery methods inside
 Non-cash, as before. The close read, the Daily Report and Settings do not read `parts` yet. Pinned to

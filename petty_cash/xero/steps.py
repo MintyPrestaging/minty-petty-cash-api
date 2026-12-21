@@ -280,37 +280,14 @@ def withdrawal(run: Run, report: Report, existing) -> tuple[int, int]:
 
 def sales_lines(entity_id, report: Report) -> list[tuple[str, object, str | None]]:
     """The day's sales invoice lines, ``(label, amount, account code)``: Cash Sales against the Cash
-    Sales account code, then Electronic Payments and Delivery Sales each against its own (owner,
-    2026-11-17: "each sales should be tied"). Only a line with an amount; Electronic and Delivery
-    only once their code is chosen - with none yet they stay out, as before the codes existed. A
-    Non-cash company with no Delivery part counts its delivery methods as Electronic, as its report
-    does."""
-    from minty_db.models import ReportSale
-
-    from petty_cash.services.sales import sales_groups, sales_parts
-
-    lines = []
+    Sales account code, when it has an amount. Electronic Payments and Delivery Sales are not
+    published to Xero (the user, 2026-12-21), codes or not: their Account mapping codes are kept but
+    the publish does not read them (2026-11-17 to 2026-12-21 they were a line each). A republish of a
+    report sent with those lines updates the same invoice (same reference) without them."""
     cash = cents(report.cashsale_total)
-    if cash > 0:
-        lines.append(("Cash Sales", cash, (account_for_role(entity_id, "cash_sale") or {}).get("account_code")))
-    parts = sales_parts(entity_id)
-    folded = sales_groups(entity_id) == "non_cash" and not parts["delivery"]
-    totals = {"electronic": cents(0), "delivery": cents(0)}
-    for kind, amount in ReportSale.objects.filter(report_id=report.id).values_list("sale__type", "amount"):
-        kind = str(kind)
-        if kind == "delivery" and folded:
-            kind = "electronic"
-        if kind in totals:
-            totals[kind] += cents(amount)
-    for kind, label, role in (("electronic", "Electronic Payments", "electronic_sale"),
-                              ("delivery", "Delivery Sales", "delivery_sale")):
-        code = (account_for_role(entity_id, role) or {}).get("account_code")
-        if totals[kind] > 0 and code:
-            lines.append((label, totals[kind], code))
-        elif totals[kind] > 0:
-            logger.info("Publish: report %s has %s %s with no account code chosen - left off the invoice",
-                        report.id, totals[kind], label)
-    return lines
+    if cash <= 0:
+        return []
+    return [("Cash Sales", cash, (account_for_role(entity_id, "cash_sale") or {}).get("account_code"))]
 
 
 def cash_sales(run: Run, report: Report, lines, existing) -> tuple[int, int]:

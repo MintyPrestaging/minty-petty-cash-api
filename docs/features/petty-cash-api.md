@@ -109,14 +109,15 @@ Account mapping (`services/xero_cards.py`) has `electronicsale_account` ("Electr
 account code") and `deliverysale_account` ("Delivery sales account code") after Cash Sales', from the
 same sales/revenue list: optional, shown only while that sales account is ticked (`hidden_sale_codes`;
 a save leaves a hidden one as stored), on the Xero path and for a company keeping its books in Minty.
-The publish's sales invoice (`xero/steps.py::sales_lines`) has a line per sales account with an amount:
-Cash Sales against the Cash Sales code, then Electronic Payments and Delivery Sales (the day's
-`report_sale` rows by type; a Non-cash company with no Delivery part counts delivery as Electronic)
-each against its own code - one with no code yet stays off the invoice, as before (logged). The
-invoice goes to the Cash Sales contact; its reference stays `MT<date>Cash Sales`, so an invoice
-published before keeps updating in place. `stale_matches` checks the two codes too. Tests:
-`test_xero_settings.py` (each sales account's code), `test_publish.py` (every sales account on the
-day's sales invoice).
+The publish's sales invoice (`xero/steps.py::sales_lines`) has **Cash Sales only**, against the Cash
+Sales code. **Electronic Payments and Delivery Sales are not published to Xero (the user,
+2026-12-21), codes or not** - from 2026-11-17 to 2026-12-21 they were a line each. Their two codes
+stay in Account mapping (saved, read by `stale_matches`), but the publish does not read them, and
+minty-web says "This data will not be published to Xero" under both pickers while connected. The
+invoice goes to the Cash Sales contact; its reference stays `MT<date>Cash Sales`, so a republish of
+an invoice sent with the extra lines updates it in place without them (one with no cash sales left
+is removed, as any module that no longer applies). Tests: `test_xero_settings.py` (each sales
+account's code), `test_publish.py` (Cash Sales only on the day's sales invoice).
 
 ## Stale drafts (owner, 2026-10-26)
 

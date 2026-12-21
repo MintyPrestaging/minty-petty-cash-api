@@ -979,7 +979,8 @@ def test_a_change_of_matches_in_progress_does_not_hold_a_publish(client, mapped,
 
 
 
-# ---- every sales account on the day's sales invoice (owner, 2026-11-17: "each sales should be tied") ----
+# ---- Cash Sales only on the day's sales invoice (the user, 2026-12-21: Electronic and Delivery sales are
+# not published to Xero, codes or not; 2026-11-17 to 2026-12-21 they were a line each) ----
 
 
 def _sale(shop, report, name, kind, amount):
@@ -999,7 +1000,7 @@ def _sale_codes(shop):
         delivery_sale_account_id=account("202", "Online Sales"))
 
 
-def test_electronic_and_delivery_sales_are_lines_on_the_days_sales_invoice(mapped, xero):
+def test_electronic_and_delivery_sales_are_not_published_even_with_their_codes(mapped, xero):
     _sale_codes(mapped)
     report = _report(mapped, cashsale_total=200, nocashsale_total=80)
     _sale(mapped, report, "Visa", "electronic", 50)
@@ -1007,9 +1008,7 @@ def test_electronic_and_delivery_sales_are_lines_on_the_days_sales_invoice(mappe
     _run(mapped, report)
     invoice, = xero.sent("PUT", "Invoices")
     lines = [(li["Description"], li["AccountCode"], li["LineAmount"]) for li in invoice["Invoices"][0]["LineItems"]]
-    assert lines == [(f"MT{D3:%Y%m%d}Cash Sales", "200", 200.0),
-                     (f"MT{D3:%Y%m%d}Electronic Payments", "201", 50.0),
-                     (f"MT{D3:%Y%m%d}Delivery Sales", "202", 30.0)]
+    assert lines == [(f"MT{D3:%Y%m%d}Cash Sales", "200", 200.0)]
     assert invoice["Invoices"][0]["Contact"] == {"ContactID": "con-cash"}
 
 
@@ -1021,13 +1020,13 @@ def test_a_sales_account_with_no_code_yet_is_left_out_as_before(mapped, xero):
     assert [li["AccountCode"] for li in invoice["Invoices"][0]["LineItems"]] == ["200"]
 
 
-def test_a_day_with_card_sales_and_no_cash_still_sends_its_line(mapped, xero):
+def test_a_day_with_card_and_delivery_sales_and_no_cash_sends_no_invoice(mapped, xero):
     _sale_codes(mapped)
-    report = _report(mapped, cashsale_total=0, nocashsale_total=50)
+    report = _report(mapped, cashsale_total=0, nocashsale_total=80)
     _sale(mapped, report, "Visa", "electronic", 50)
+    _sale(mapped, report, "Keeta", "delivery", 30)
     report = _run(mapped, report)
-    invoice, = xero.sent("PUT", "Invoices")
-    assert [(li["AccountCode"], li["LineAmount"]) for li in invoice["Invoices"][0]["LineItems"]] == [("201", 50.0)]
+    assert xero.sent("PUT", "Invoices") == []
     assert report.publishing_status == "completed"
 
 

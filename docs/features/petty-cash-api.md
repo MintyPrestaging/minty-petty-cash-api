@@ -183,12 +183,19 @@ sends. Nothing stored changes. Every name goes through `petty_cash/people.py`'s 
 `shown_first_name` (`NAME_FIELDS`: the name and address columns, read in the same query):
 
 - `GET /home` - `latest.submitter_first_name` and each published day's `submitter_first_name`; and
-  `user_count` leaves the team out for a customer (`dashboard.member_count`, `staff_q` in SQL).
+  `user_count` leaves the team out for a customer (`dashboard.member_count`, `hidden_q` in SQL).
 - `GET /reports` - `submitted_by`, `published_by` and the Updated badge's `changes.items[].by`.
 - `GET /reports/{id}/history` - `user_name`.
 - `GET /reports/{id}`, `GET /reports/{id}/outcome` - `submitted_by` (`report_page.report_facts`).
 - The public share read - `submitted_by`: nobody signs in, so always the customer's view.
 - A step save's 409 "This step was already saved by {name}" - the person saving is the viewer.
+
+**The entity's subscriber is never hidden from that entity (owner, 2026-12-22; minty-shared
+v0.40):** a team member who is the entity's `entities.subscriber_user_id` is shown with their real
+name on every surface above and counts in `user_count`; any other team member stays "Minty
+Support", and once they stop being the subscriber they are hidden again. Each answer reads the
+subscriber id once (`people.entity_subscriber`) and passes it as `subscriber=` to `shown_name` /
+`shown_first_name` (`minty_shared.staff.hides`) and to `hidden_q` for the count.
 
 Petty cash lists no members or people itself (the Users tab is minty-web's, through accounts-api),
 so there is nothing here to leave out by id.

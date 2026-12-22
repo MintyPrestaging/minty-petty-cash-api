@@ -15,20 +15,21 @@ from minty_shared.staff import SUPPORT_LABEL, hides
 
 from petty_cash.days import entity_zone, local
 from petty_cash.money import cents
-from petty_cash.people import NAME_FIELDS
+from petty_cash.people import NAME_FIELDS, entity_subscriber
 from petty_cash.services import chart_view
 from petty_cash.services.reports import till_total
 
 
 def _submitter(report: Report, viewer) -> str | None:
     """"First Last" of the report's creator, or None (Flask looked the creator up by username);
-    "Minty Support" for one of Minty's team seen by a customer (``viewer`` None = a customer)."""
+    "Minty Support" for one of Minty's team seen by a customer (``viewer`` None = a customer),
+    unless they are the entity's subscriber."""
     if not report.created_by:
         return None
     user = User.objects.filter(id=report.created_by).only(*NAME_FIELDS).first()
     if user is None:
         return None
-    if hides(viewer, user):
+    if hides(viewer, user, subscriber=entity_subscriber(report.entity_id)):
         return SUPPORT_LABEL
     return " ".join(p for p in ((user.first_name or "").strip(), (user.last_name or "").strip()) if p) or None
 

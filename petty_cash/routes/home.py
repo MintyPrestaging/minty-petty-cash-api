@@ -32,7 +32,7 @@ def home_payload(entity_id: str, person) -> dict:
     return {
         "server_today": state["server_today"],
         # Quick Actions' "N users": the company's approved members (Flask's page always said 1).
-        "user_count": member_count(entity_id, person),
+        "user_count": member_count(entity_id, person, state["subscriber"]),
         "currency_code": state["currency_code"],
         "latest": {
             "date": iso(latest["date"]),

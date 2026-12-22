@@ -29,7 +29,7 @@ from minty_db.models import (
 
 from petty_cash.days import entity_zone, local
 from petty_cash.money import cents
-from petty_cash.people import NAME_FIELDS, shown_name
+from petty_cash.people import NAME_FIELDS, entity_subscriber, shown_name
 
 
 def find_draft(entity_id, day, draft_id=None) -> Report | None:
@@ -109,13 +109,15 @@ class StepAlreadySaved(Exception):
 def check_version(report: Report, opened, viewer) -> None:
     """On the LOCKED row: a save opened from another version than the row's is refused with who
     saved it (as ``viewer``, the person saving, may see them: "Minty Support" for Minty's team to a
-    customer) and when (the report's ``updated_at``, on the entity's clock).
+    customer, the entity's subscriber excepted) and when (the report's ``updated_at``, on the
+    entity's clock).
     ``NOT_SENT`` is not checked (a page from before the check)."""
     if opened is NOT_SENT or opened == report.edit_version:
         return
     saver = (User.objects.filter(id=report.saved_by_user_id).only(*NAME_FIELDS).first()
              if report.saved_by_user_id else None)
-    name = shown_name(viewer, saver) if saver is not None else "someone else"
+    name = (shown_name(viewer, saver, subscriber=entity_subscriber(report.entity_id))
+            if saver is not None else "someone else")
     raise StepAlreadySaved(STEP_SAVED.format(name=name, time=f"{local(report.updated_at, entity_zone(report.entity_id)):%H:%M}"))
 
 

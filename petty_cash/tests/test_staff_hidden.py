@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from minty_db.enums import EntityRole
-from minty_db.models import Report, ReportHistory, UserEntity
+from minty_db.models import Entity, Report, ReportHistory, UserEntity
 
 from petty_cash.tests.conftest import headers, make_report, make_user, url
 from petty_cash.tests.test_close import D3, _outcome, _ready, _submit
@@ -241,3 +241,127 @@ def test_a_team_member_by_their_xero_address_alone_is_hidden_and_never_by_email(
 
     assert resp.status_code == 409 and resp.json()["error"] == _sentence(draft, SUPPORT)
     assert "kit@" not in resp.content.decode()
+
+
+# --- the entity's subscriber is never hidden from that entity (owner, 2026-12-22) ------------------------
+#
+# A team member who holds the entity's subscription (``entities.subscriber_user_id``) is shown with
+# their real name on every surface and counted; any other team member stays "Minty Support". Once
+# they stop being the subscriber they are hidden again (the tests above: no subscriber).
+
+
+@pytest.fixture
+def ann_subscribes(shop, ann):
+    """Ann, one of the team, is the customer's subscriber."""
+    Entity.objects.filter(id=shop.entity.id).update(subscriber_user_id=ann.id)
+    return ann
+
+
+@pytest.fixture
+def bo(shop):
+    """Another of the team, an admin of the customer's company, not the subscriber."""
+    user = make_user("bo@oliveandvinehk.com", first_name="Bo", last_name="Staff")
+    UserEntity.objects.create(
+        user_id=user.id, entity_id=shop.entity.id, role=EntityRole.ADMIN, approved=True
+    )
+    return user
+
+
+def test_a_team_subscriber_is_named_in_the_history_and_other_team_stay_hidden(
+    client,
+    shop,
+    ann_subscribes,
+    bo,
+    flask,  # noqa: F811
+):
+    published, edited = _team_made_history(shop, ann_subscribes)
+    _by(edited, bo)
+
+    _, rows = _history_rows(client, shop, shop.owner)
+
+    assert (rows[str(published.id)]["submitted_by"], rows[str(published.id)]["published_by"]) == (
+        "Ann",
+        "Ann",
+    )
+    assert rows[str(edited.id)]["changes"]["items"][0]["by"] == "Ann"
+    assert rows[str(edited.id)]["submitted_by"] == SUPPORT  # Bo, not the subscriber
+
+
+def test_a_team_subscriber_is_named_and_counted_on_the_dashboard(client, shop, ann_subscribes, bo):
+    make_report(shop.entity, D3, created_by=ann_subscribes.id, closing_balance=10)
+
+    home = _home(client, shop, shop.owner)
+
+    assert home["latest"]["submitter_first_name"] == "Ann"
+    assert home["user_count"] == 2  # the owner and Ann; Bo is not counted
+
+
+def test_a_team_subscriber_is_named_in_the_publish_history(client, shop, ann_subscribes, bo):
+    report = make_report(
+        shop.entity,
+        D3,
+        created_by=shop.owner.id,
+        xero_integrated=True,
+        publishing_status="completed",
+    )
+    ReportHistory.objects.create(
+        id=uuid.uuid4(), report_id=report.id, user_id=ann_subscribes.id, action="published"
+    )
+    ReportHistory.objects.create(
+        id=uuid.uuid4(), report_id=report.id, user_id=bo.id, action="published"
+    )
+
+    resp = client.get(
+        url(shop.entity.id, f"/reports/{report.id}/history"), headers=headers(shop.owner.id)
+    )
+
+    assert sorted(h["user_name"] for h in resp.json()["history"]) == ["Ann Staff", SUPPORT]
+
+
+def test_a_team_subscriber_is_named_on_the_daily_report_outcome_and_share_link(
+    client, shop, ann_subscribes, notes
+):
+    report = _ready(shop, notes)
+    assert _submit(client, shop).status_code == 200
+    _by(report, ann_subscribes)
+    daily = url(shop.entity.id, f"/reports/{report.id}")
+    link = client.post(
+        url(shop.entity.id, f"/reports/{report.id}/share-link"), headers=headers(shop.owner.id)
+    )
+    assert link.status_code == 200, link.content
+
+    assert client.get(daily, headers=headers(shop.owner.id)).json()["submitted_by"] == "Ann Staff"
+    assert _outcome(client, shop, report.id).json()["submitted_by"] == "Ann Staff"
+    assert _read(link.json()["path"]).json()["submitted_by"] == "Ann Staff"
+
+
+def test_the_already_saved_sentence_names_a_team_subscriber(client, shop, ann_subscribes, bo):
+    draft = make_report(
+        shop.entity,
+        D3,
+        status="draft",
+        created_by=shop.owner.id,
+        opening_balance=0,
+        cash_addition=30,
+        current_section="sales",
+        completed_sections=["opening"],
+    )
+    opened = _step(client, shop, "opening").json()["edit_version"]
+    _saved_by(draft, ann_subscribes)
+    subscriber = _put(client, shop, "opening", {"cash_addition": 999, "edit_version": opened})
+    assert subscriber.status_code == 409
+    assert subscriber.json()["error"] == _sentence(draft, "Ann Staff")
+
+    _saved_by(draft, bo)
+    other = _put(client, shop, "opening", {"cash_addition": 999, "edit_version": opened})
+    assert other.status_code == 409 and other.json()["error"] == _sentence(draft, SUPPORT)
+
+
+def test_a_team_member_who_stops_being_subscriber_is_hidden_again(client, shop, ann_subscribes):
+    make_report(shop.entity, D3, created_by=ann_subscribes.id, closing_balance=10)
+    Entity.objects.filter(id=shop.entity.id).update(subscriber_user_id=shop.owner.id)
+
+    home = _home(client, shop, shop.owner)
+
+    assert home["latest"]["submitter_first_name"] == SUPPORT
+    assert home["user_count"] == 1

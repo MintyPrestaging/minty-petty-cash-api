@@ -119,7 +119,9 @@ def test_user_names_come_in_one_query(client, shop, xero, django_assert_num_quer
         _row(report, "published", user=person, at=NOW - timedelta(hours=i))
 
     history = pr.publish_history(shop.entity.id, report, shop.owner)
-    with django_assert_num_queries(2):  # the entity's zone (2026-12-12), then the attempts with their people
+    # the entity's zone (2026-12-12), its subscriber (shown even if Minty's team, 2026-12-22), then
+    # the attempts with their people
+    with django_assert_num_queries(3):
         history = pr.publish_history(shop.entity.id, report, shop.owner)
 
     assert [h["user_name"] for h in history] == ["P0 Owner", "P1 Owner", "P2 Owner", "P3 Owner", "P4 Owner"]

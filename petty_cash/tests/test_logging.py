@@ -16,7 +16,7 @@ from petty_cash.tests.conftest import headers, make_entity, make_user, url
 
 pytestmark = pytest.mark.django_db
 
-HEX8 = re.compile(r"[0-9a-f]{8}")
+HEX32 = re.compile(r"[0-9a-f]{32}")  # a new trace is a UUID's 32 hex digits (minty-shared v0.39)
 
 
 class _Capture(logging.Handler):
@@ -65,7 +65,7 @@ def test_home_carries_trace_person_company_and_route(client, shop, lines):
 def test_a_missing_or_malformed_trace_is_replaced(client, shop, lines, incoming):
     extra = {"X-Request-ID": incoming} if incoming is not None else {}
     resp = client.get(url(shop.entity.id, "/home"), headers={**headers(shop.owner.id), **extra})
-    assert HEX8.fullmatch(resp["X-Request-ID"])
+    assert HEX32.fullmatch(resp["X-Request-ID"])
     assert _access(lines).trace == resp["X-Request-ID"]
 
 

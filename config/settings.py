@@ -46,10 +46,16 @@ INSTALLED_APPS = [
 # `migrate` from ever touching them, and lets a SQLite test run build the tables from the models.
 MIGRATION_MODULES = {"minty_db": None}
 
+#: The ``service`` on this API's api_error / job_error rows in ui_event (minty_shared.django.ui_events).
+MINTY_UI_EVENT_SERVICE = "petty-cash-api"
+#: ui_event api_error rows (minty_shared.django.ui_events) belong to this module.
+MINTY_UI_EVENT_MODULE = "PETTY_CASH"
+
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "core.middleware.NoStoreMiddleware",
     "core.middleware.RequestLoggingMiddleware",
+    "minty_shared.django.ui_events.ApiErrorEventMiddleware",  # api_error rows in ui_event
     "django.middleware.common.CommonMiddleware",
 ]
 
@@ -88,7 +94,7 @@ CORS_ALLOWED_ORIGINS = [
 ]
 CORS_ALLOWED_ORIGIN_REGEXES = preview_origin_regexes(os.environ.get("PREVIEW_ORIGIN_REGEX"))
 CORS_ALLOW_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-CORS_ALLOW_HEADERS = ["authorization", "content-type", "accept", "origin"]
+CORS_ALLOW_HEADERS = ["authorization", "content-type", "accept", "origin", "x-minty-session", "x-request-id"]
 CORS_EXPOSE_HEADERS = ["Content-Disposition"]
 
 # ---------------------------------------------------------------------------

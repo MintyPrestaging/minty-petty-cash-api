@@ -53,6 +53,7 @@ from minty_db.models import (
     XeroContactSync,
 )
 from minty_shared import logctx
+from minty_shared.django.ui_events import record_job_error
 
 from core.xero_tokens import XeroTokenUnavailable, xero_token
 from petty_cash.services.publish_reasons import latest_reason_items
@@ -455,6 +456,20 @@ def _finish(report_id, user_id, result: dict) -> None:
         report.save()
 
 
+#: The job_error rows of a publish (ui_event, 2026-12-22): errors readable from the database alone.
+PUBLISH_JOB = "xero_publish_report"
+
+
+class PublishIncomplete(Exception):
+    """Xero took some lines and refused others, or none (a job_error row's class; never raised). Its
+    message is counts only: Xero's reasons name suppliers and accounts and stay in the history."""
+
+    code = "XERO_PUBLISH_FAILED"
+
+    def __init__(self, result: dict):
+        super().__init__(f"{result.get('failed')} failed, {result.get('succeeded', 0)} published")
+
+
 def _in_background(*args) -> None:
     """The worker thread: its own database connection, closed when it ends."""
     close_old_connections()
@@ -478,12 +493,17 @@ def run_publish(entity_id, report_id, user_id, prior) -> None:
             reason = pub_err.XERO_AUTH_EXPIRED if unavailable.reconnect else "could not reach Xero, please try again"
             _finish(report_id, user_id, {"failed": 1, "succeeded": 0, "reasons": [reason],
                                          "reason_items": [{"text": reason}]})
+            record_job_error(PUBLISH_JOB, unavailable, entity_id=entity_id, user_id=user_id,
+                             error_code="XERO_RECONNECT" if unavailable.reconnect else "XERO_UNREACHABLE")
             return
         run = Run(entity=entity, access_token=token.access_token, org=str(token.xero_org_id or entity.xero_org_id),
                   currency=currency_code(entity_id))
         result = publish_report(run, report, _retry_filter(report, prior))
         _finish(report_id, user_id, result)
-    except Exception:
+        if result.get("failed", 1):
+            record_job_error(PUBLISH_JOB, PublishIncomplete(result), entity_id=entity_id, user_id=user_id)
+    except Exception as exc:
         logger.exception("Publish: the background publish failed for report %s", report_id)
+        record_job_error(PUBLISH_JOB, exc, entity_id=entity_id, user_id=user_id)
     finally:
         _unstick(report_id)

@@ -10,6 +10,7 @@ route that forgets nothing still fails closed. Public: ``/healthz`` and the Open
 
 from django.http import JsonResponse
 from django.urls import path
+from minty_shared.django.ui_events import note_errors_of
 from ninja import NinjaAPI
 
 from core.auth import PettyCashBearerAuth
@@ -26,6 +27,7 @@ api = NinjaAPI(
 )
 
 register_exception_handlers(api)
+note_errors_of(api)  # api_error rows name the exception (minty_shared.django.ui_events)
 
 from petty_cash.api import routers  # noqa: E402
 

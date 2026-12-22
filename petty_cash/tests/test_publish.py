@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 
 import pytest
 import requests
+from django.db import connection
 from minty_db.enums import EntityRole
 from minty_db.models import (
     AccountInfo,
@@ -30,6 +31,7 @@ from minty_db.models import (
     ReportExpense,
     ReportExpenseAttachment,
     ReportHistory,
+    UiEvent,
     UserEntity,
     XeroContactSync,
 )
@@ -235,6 +237,23 @@ def _publish(client, shop, report_id, user=None):
 
 def _status(client, shop, report_id):
     return client.get(url(shop.entity.id, f"/reports/{report_id}/publishing-status"), headers=headers(shop.owner.id))
+
+
+#: ui_event rows are written with Postgres SQL into the schema: the SQLite run checks none.
+PG = connection.vendor == "postgresql"
+
+
+def _job_errors():
+    """The publish's job_error rows in ui_event (the storm counter starts again each time)."""
+    return list(UiEvent.objects.filter(event_type="job_error").values(
+        "service", "job_name", "error_class", "error_code", "error_message", "entity_id", "user_id"))
+
+
+@pytest.fixture(autouse=True)
+def _no_storm():
+    from minty_shared.django import ui_events
+
+    ui_events.storm.reset()
 
 
 def _run(shop, report, prior=None):
@@ -563,6 +582,11 @@ def test_a_refused_line_fails_the_publish_with_its_reason_and_the_rest_is_record
                       "expense_id": str(second.id), "deps": [], "failed_contact_id": "con-sup",
                       "module": "expenses"}]
     assert set(publish_record.load_record(report.id)["objects"]["expenses"]) == {str(first.id)}
+    # A job_error row with counts only: the reason names a contact and stays in the history.
+    assert not PG or _job_errors() == [{"service": "petty-cash-api", "job_name": "xero_publish_report",
+                              "error_class": "PublishIncomplete", "error_code": "XERO_PUBLISH_FAILED",
+                              "error_message": "<n> failed, <n> published", "entity_id": mapped.entity.id,
+                              "user_id": mapped.owner.id}]
 
 
 def test_a_selective_re_publish_retries_only_what_failed(mapped, xero):
@@ -602,12 +626,26 @@ def test_a_worker_with_no_token_fails_with_a_reason(mapped, xero, monkeypatch, r
     assert report.publishing_status == "failed"
     assert json.loads(ReportHistory.objects.get(report_id=report.id, action="publish_failed").new_value) == [
         {"text": reason}]
+    if PG:
+        (row,) = _job_errors()
+        assert (row["error_class"], row["error_code"]) == (
+            "XeroTokenUnavailable", "XERO_RECONNECT" if reconnect else "XERO_UNREACHABLE")
 
 
 def test_a_crash_never_leaves_the_report_publishing(mapped, xero, monkeypatch):
     report = _report(mapped, bank_deposit=10, publishing_status="publishing")
     monkeypatch.setattr(pub, "publish_report", lambda *a, **k: 1 / 0)
     assert _run(mapped, report).publishing_status == "failed"
+    if PG:
+        (row,) = _job_errors()
+        assert (row["job_name"], row["error_class"], row["entity_id"]) == (
+            "xero_publish_report", "ZeroDivisionError", mapped.entity.id)
+
+
+def test_a_whole_publish_writes_no_job_error(mapped, xero):
+    report, *_ = _full_day(mapped)
+    assert _run(mapped, report).publishing_status == "completed"
+    assert _job_errors() == []
 
 
 # ---- republishing ----------------------------------------------------------------------------

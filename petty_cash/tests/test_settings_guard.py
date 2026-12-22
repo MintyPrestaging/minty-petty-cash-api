@@ -34,6 +34,23 @@ def test_accounts_api_url_is_required_outside_development(monkeypatch):
         _load_settings(monkeypatch, {"APP_ENV": "production", "SECRET_KEY": "x" * 64})
 
 
+@pytest.mark.parametrize("app_env", ["production", "staging"])
+def test_staging_is_as_strict_as_production(monkeypatch, app_env):
+    """The user, 2026-12-22: staging needs production's config and shows no debug pages."""
+    with pytest.raises(ImproperlyConfigured, match="ACCOUNTS_API_URL is required"):
+        _load_settings(monkeypatch, {"APP_ENV": app_env, "SECRET_KEY": "x" * 64})
+    mod = _load_settings(
+        monkeypatch, {"APP_ENV": app_env, "SECRET_KEY": "x" * 64, "ACCOUNTS_API_URL": "https://a.example"}
+    )
+    assert mod.DEBUG is False
+
+
+@pytest.mark.parametrize("raw", ["dev", "prod", "stage"])
+def test_an_unknown_app_env_refuses_to_boot(monkeypatch, raw):
+    with pytest.raises(ValueError, match="APP_ENV"):
+        _load_settings(monkeypatch, {"APP_ENV": raw})
+
+
 def test_accounts_api_url_boots_in_production_when_set(monkeypatch):
     mod = _load_settings(
         monkeypatch,

@@ -276,31 +276,15 @@ def currency_mismatch(entity_id, access_token: str, org: str) -> str | None:
     minty = currency_code(entity_id)
     if not minty:
         return None
-    try:
-        response = client.get("Organisation", access_token, org)
-    except requests.RequestException as exc:
-        logger.warning("Publish: Xero unreachable reading the organisation's currency for company %s: %s",
-                       entity_id, exc)
+    found = client.organisation(access_token, org, entity_id)
+    if found is None:
         return None
-    if response.status_code != 200:
-        logger.warning("Publish: Xero answered %s reading the organisation's currency for company %s",
-                       response.status_code, entity_id)
-        return None
-    try:
-        found = (response.json() or {}).get("Organisations") or []
-        organisation = next((o for o in found if o.get("OrganisationID") == org), found[0] if found else {})
-    except (ValueError, AttributeError):
-        logger.warning("Publish: Xero's organisation answer was not JSON for company %s", entity_id)
-        return None
-    xero = str(organisation.get("BaseCurrency") or "").strip().upper()
-    if not xero:
-        logger.warning("Publish: Xero's organisation answer had no base currency for company %s", entity_id)
-        return None
+    xero, name = found
     if xero == minty.upper():
         return None
     logger.warning("Publish: company %s uses %s but its Xero organisation %s uses %s; refused", entity_id, minty,
                    org, xero)
-    return CURRENCY_MISMATCH.format(xero=xero, minty=minty, org=organisation.get("Name") or "your Xero organisation")
+    return CURRENCY_MISMATCH.format(xero=xero, minty=minty, org=name or "your Xero organisation")
 
 
 def sync_connection_status(entity: Entity, access_token: str) -> None:

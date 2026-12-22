@@ -33,7 +33,12 @@ from petty_cash.xero.contacts import (
     ensure_contact,
     xero_id_for,
 )
-from petty_cash.xero.errors import PublishFailureReason, translate_xero_error
+from petty_cash.xero.errors import (
+    XERO_CURRENCY,
+    PublishFailureReason,
+    currency_refusal,
+    translate_xero_error,
+)
 from petty_cash.xero.receipts import attach_receipt
 
 logger = logging.getLogger("petty-cash-api")
@@ -60,6 +65,8 @@ class Run:
     org: str
     currency: str | None
     pfr: PublishFailureReason = field(default_factory=PublishFailureReason)
+    #: ``XERO_CURRENCY`` refined once per run (``errors.currency_refusal``), on the first currency refusal.
+    currency_sentence: str | None = None
 
 
 def _amount(value) -> float:
@@ -90,6 +97,10 @@ def _contact_id(run: Run, contact) -> tuple[str | None, str]:
 
 def _module_error(run: Run, label: str, reason: str, meta: dict | None = None) -> None:
     meta = meta or {}
+    if reason == XERO_CURRENCY:
+        if run.currency_sentence is None:
+            run.currency_sentence = currency_refusal(run.access_token, run.org, run.currency, run.entity.id)
+        reason = run.currency_sentence
     run.pfr.add_module_error(label, reason, scope=meta.get("scope"), expense_id=meta.get("expense_id"),
                              deps=meta.get("deps"), failed_contact_id=meta.get("failed_contact_id"),
                              module=meta.get("module"))

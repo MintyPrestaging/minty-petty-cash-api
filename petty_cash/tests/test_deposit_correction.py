@@ -59,9 +59,15 @@ class FakeXero:
         self.gets, self.posted = [], []
         self.posts: list = []
         self.token_problem: XeroTokenUnavailable | None = None
+        self.base_currency: str | None = None  # ``GET /Organisation``: None = Xero doesn't say
 
     def get(self, url, headers=None, params=None, timeout=None, **_):
         self.gets.append({"url": url, "params": params, "headers": headers})
+        if url.endswith("/Organisation"):
+            found = {"OrganisationID": "org-1", "Name": "Acme Ltd"}
+            if self.base_currency:
+                found["BaseCurrency"] = self.base_currency
+            return _Response(200, {"Organisations": [found]})
         return _Response(200, {"BankTransfers": self.transfers})
 
     def post(self, url, data=None, headers=None, timeout=None, **_):
@@ -417,6 +423,24 @@ def test_a_reversal_refused_over_the_currency_says_what_to_change(client, shop, 
 
     assert (body["status"], body["xero_status"]) == ("warning", "failed")
     assert body["message"] == f"Local report updated, but Xero sync failed: {XERO_CURRENCY}"
+
+
+def test_a_reversal_refused_over_a_bank_accounts_currency_names_the_bank_account(client, shop, day, xero):
+    """2026-12-22: Xero's organisation uses the entity's currency, so the refusal is a mapped bank
+    account in another currency - not "change the entity's currency"."""
+    from petty_cash.xero.errors import XERO_ACCOUNT_CURRENCY
+
+    report, _ = day
+    _published(report)
+    xero.base_currency = "HKD"
+    xero.posts = [_Response(400, {"Elements": [{"ValidationErrors": [
+        {"Message": "The currency code HKD is not valid for bank account 090"}]}]})]
+
+    body = _post(client, shop).json()
+
+    assert (body["status"], body["xero_status"]) == ("warning", "failed")
+    assert body["message"] == ("Local report updated, but Xero sync failed: "
+                               f"{XERO_ACCOUNT_CURRENCY.format(currency='HKD')}")
 
 
 def test_a_refused_replacement_is_a_warning_after_the_reversal(client, shop, day, xero):

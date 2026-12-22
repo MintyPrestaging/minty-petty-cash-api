@@ -557,6 +557,59 @@ def test_no_currency_sends_no_expense_or_sales_either(mapped, xero):
     assert len(texts) == 2 and all(t.endswith("the entity's currency is not chosen") for t in texts)
 
 
+def _currency_refusal(message="The currency code HKD is not valid for bank account 33333"):
+    return _Response(400, {"Elements": [{"ValidationErrors": [{"Message": message}]}]})
+
+
+def _failure_texts(report):
+    failure = ReportHistory.objects.get(report_id=report.id, action="publish_failed")
+    return [i["text"] for i in json.loads(failure.new_value)]
+
+
+def test_a_currency_refusal_when_xero_uses_the_entitys_currency_names_the_bank_account(mapped, xero):
+    """2026-12-22: the organisation already uses the entity's currency (the start compared them), so a
+    currency refusal is a mapped bank account in another currency - not "change the entity's currency"."""
+    from petty_cash.xero.errors import XERO_ACCOUNT_CURRENCY
+
+    xero.answers[("POST", "BankTransfers")] = _currency_refusal()
+    report = _run(mapped, _report(mapped, bank_deposit=150))
+    assert report.publishing_status == "failed"
+    assert _failure_texts(report) == [f"Deposit — {XERO_ACCOUNT_CURRENCY.format(currency='HKD')}"]
+
+
+@pytest.mark.parametrize("organisation", [
+    _Response(200, {"Organisations": [{"OrganisationID": ORG, "Name": "Acme Ltd", "BaseCurrency": "USD"}]}),
+    _Response(200, {"Organisations": [{"OrganisationID": ORG, "Name": "Acme Ltd"}]}),
+    _Response(503, {}),
+])
+def test_a_currency_refusal_keeps_change_the_entitys_currency_unless_xero_matches(mapped, xero, organisation):
+    """Another base currency, or none Xero will tell: the sentence stays the entity's currency one."""
+    from petty_cash.xero.errors import XERO_CURRENCY
+
+    xero.answers[("POST", "BankTransfers")] = _currency_refusal("Organisation is not subscribed to currency HKD")
+    xero.answers[("GET", "Organisation")] = organisation
+    report = _run(mapped, _report(mapped, bank_deposit=150))
+    assert _failure_texts(report) == [f"Deposit — {XERO_CURRENCY}"]
+
+
+def test_a_clean_run_never_reads_the_organisations_currency(mapped, xero):
+    report, *_ = _full_day(mapped)
+    assert _run(mapped, report).publishing_status == "completed"
+    assert [c for c in xero.calls if c[1] == "Organisation"] == []
+
+
+def test_the_organisations_currency_is_read_once_per_run(mapped, xero):
+    from petty_cash.xero.errors import XERO_ACCOUNT_CURRENCY
+
+    xero.answers[("POST", "BankTransfers")] = _currency_refusal()
+    xero.answers[("POST", "BankTransactions")] = _currency_refusal()
+    report, *_ = _full_day(mapped)
+    report = _run(mapped, report)
+    texts = _failure_texts(report)
+    assert len(texts) > 1 and all(t.endswith(XERO_ACCOUNT_CURRENCY.format(currency="HKD")) for t in texts)
+    assert len([c for c in xero.calls if c[1] == "Organisation"]) == 1
+
+
 # ---- failures --------------------------------------------------------------------------------
 
 

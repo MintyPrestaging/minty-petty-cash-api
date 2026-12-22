@@ -25,6 +25,8 @@ import json
 import logging
 from datetime import datetime
 
+from petty_cash.xero import client
+
 logger = logging.getLogger("petty-cash-api")
 
 # Sentinel reason emitted when Xero rejects the OAuth token (HTTP 401).  An
@@ -53,6 +55,25 @@ XERO_CURRENCY = (
     "Xero doesn't use this entity's currency. Disconnect Xero in Settings, change the "
     "entity's currency to your Xero organisation's, then connect again"
 )
+# The same refusal when the organisation DOES use the entity's currency (2026-12-22; seen 2026-12-09: an
+# HKD entity whose petty cash account was mapped to an SGD bank account in an HKD organisation): Xero
+# won't book the entity's currency on a bank account in another one, so the remedy is the mapping.
+XERO_ACCOUNT_CURRENCY = (
+    "the bank account mapped in Petty Cash Settings isn't in {currency} in Xero. "
+    "Choose a bank account in {currency} there, then try again"
+)
+
+
+def currency_refusal(access_token: str, xero_org_id, currency: str | None, entity_id) -> str:
+    """Which sentence a Xero currency refusal (``XERO_CURRENCY`` from ``translate_xero_error``) gets:
+    ``XERO_ACCOUNT_CURRENCY`` when the organisation's base currency is the entity's, else
+    ``XERO_CURRENCY`` - also when Xero won't say. One ``GET Organisation``, on the failure path only."""
+    if not currency:
+        return XERO_CURRENCY
+    found = client.organisation(access_token, xero_org_id, entity_id)
+    if found is not None and found[0] == currency.strip().upper():
+        return XERO_ACCOUNT_CURRENCY.format(currency=currency.strip().upper())
+    return XERO_CURRENCY
 
 
 def _latest_publish_failed_row(histories):

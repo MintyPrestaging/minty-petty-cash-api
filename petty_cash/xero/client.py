@@ -54,3 +54,28 @@ def parse_id(response_text: str | None, collection: str, id_field: str) -> str:
     except (ValueError, TypeError, KeyError, IndexError):
         logger.warning("Xero's answer had no %s; a later republish cannot update this object", id_field)
         return ""
+
+
+def organisation(access_token: str, xero_org_id, entity_id) -> tuple[str, str] | None:
+    """``(base currency, name)`` from Xero's ``GET Organisation``, the currency upper-cased; None when
+    Xero can't be reached or doesn't say (logged)."""
+    try:
+        response = get("Organisation", access_token, xero_org_id)
+    except requests.RequestException as exc:
+        logger.warning("Xero unreachable reading the organisation's currency for company %s: %s", entity_id, exc)
+        return None
+    if response.status_code != 200:
+        logger.warning("Xero answered %s reading the organisation's currency for company %s",
+                       response.status_code, entity_id)
+        return None
+    try:
+        found = (response.json() or {}).get("Organisations") or []
+        org = next((o for o in found if o.get("OrganisationID") == str(xero_org_id)), found[0] if found else {})
+    except (ValueError, AttributeError):
+        logger.warning("Xero's organisation answer was not JSON for company %s", entity_id)
+        return None
+    base = str(org.get("BaseCurrency") or "").strip().upper()
+    if not base:
+        logger.warning("Xero's organisation answer had no base currency for company %s", entity_id)
+        return None
+    return base, str(org.get("Name") or "")

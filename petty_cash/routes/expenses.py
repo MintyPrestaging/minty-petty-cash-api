@@ -237,6 +237,7 @@ def add_expense_line(request):
         raise Refused("Choose an account code from the list.", 422)
     data, mime, name = _receipt(request)
     exchange = _exchange(entity_id, form, amount)
+    reading = _ai_read_id(form)
 
     draft = find_draft(entity_id, day)
     if draft is None:
@@ -246,10 +247,23 @@ def add_expense_line(request):
     _ask_about_duplicates(form, draft, supplier, amount)
     try:
         line = add_expense(draft, request.auth_user, amount=amount, description=description, supplier=supplier,
-                           account=account, receipt=data, receipt_mime=mime, receipt_name=name, exchange=exchange)
+                           account=account, receipt=data, receipt_mime=mime, receipt_name=name, exchange=exchange,
+                           ai_read_id=reading)
     except ExpenseRefused as refused:
         raise Refused(refused.message, 409) from None
     return JsonResponse({"line": lines_payload([line])[0], "total": out(draft.expense_total)}, status=201)
+
+
+def _ai_read_id(form) -> uuid.UUID | None:
+    """The receipt reader's ``read_id`` the line was filled from (the user, 2026-12-23: what the AI
+    answered is kept beside what is saved), or None. Not a UUID: refused, as any bad field is."""
+    value = (form.get("ai_read_id") or "").strip()
+    if not value:
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise Refused("Read the receipt again or fill the expense yourself.", 422) from None
 
 
 def _reader_supplier_name(entity_id, form) -> str | None:
@@ -316,7 +330,7 @@ def delete_expense_line(request, line_id: str):
 def edit_expense_line(request, line_id: str):
     """A line of this company's DRAFT, in place - multipart, each field only when it changes:
     ``amount``, ``description``, ``supplier_id``, ``account_id``, one ``receipt`` that replaces the line's
-    receipts, ``remove_receipt_ids`` (repeatable) dropping some. Checked as adding is; a submitted
+    receipts, ``remove_receipt_ids`` (repeatable) dropping some, ``ai_read_id`` (a receipt read again). Checked as adding is; a submitted
     report's line is ``PATCH /reports/{id}/expense-lines/{id}``'s, so here it is a 409."""
     line, report = _company_line(request.company.id, line_id)
     if line is None:
@@ -369,13 +383,15 @@ def edit_expense_line(request, line_id: str):
     exchange = _exchange(entity_id, form, amount)
     if exchange is None:
         exchange = CLEAR_EXCHANGE if cents(amount) != cents(line.amount) else KEEP_EXCHANGE
+    reading = _ai_read_id(form)
 
     if read_name is not None:
         supplier = _reader_supplier(entity_id, read_name)
     _ask_about_duplicates(form, report, supplier or line.contact, amount, exclude_id=line.id)
     try:
         line = update_expense(report, line, request.auth_user, amount=amount, description=description, supplier=supplier,
-                              account=account, receipt=receipt, remove_receipt_ids=remove, exchange=exchange)
+                              account=account, receipt=receipt, remove_receipt_ids=remove, exchange=exchange,
+                              ai_read_id=reading)
     except ExpenseRefused as refused:
         raise Refused(refused.message, 409) from None
     return {"line": lines_payload([line])[0], "total": out(report.expense_total)}
@@ -418,8 +434,9 @@ def extract_expense(request):
     (422) are refused with the Expenses step's sentences; past those, every outcome is 200
     ``{suggestions, reason, reader}`` - switched off, the company's AI reads used up
     (``limit_reached``), too large, no accounts or suppliers, or any failure of the model is
-    ``suggestions: null`` with a reason; ``reader`` is the allowance after the read. Nothing is
-    written but the read's ``ai_read`` row."""
+    ``suggestions: null`` with a reason; ``reader`` is the allowance after the read. Written: the
+    read's ``ai_read`` row and, with suggestions, its ``ai_read_answer`` (what the AI answered; the
+    answer's ``read_id``, sent back with the line as ``ai_read_id``, links the two - 2026-12-23)."""
     require_edit(request)
     uploads = [f for f in request.FILES.getlist("receipt") if f and (f.name or "").strip()]
     if not uploads:

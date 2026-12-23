@@ -195,7 +195,7 @@ def read_receipt(entity_id, user_id, data: bytes, mime: str, report_date: date |
 
 
 def _read_receipt(entity_id, user_id, data: bytes, mime: str, report_date: date | None = None) -> dict:
-    """``{suggestions, reason, reader}`` for a receipt the route has checked (who asks, one
+    """``{suggestions, reason, reader}`` (and ``read_id`` with suggestions) for a receipt the route has checked (who asks, one
     PDF/JPEG/PNG/HEIC by its bytes, at most 10 MB; a HEIC reaches the model as JPEG through
     ``prepare_for_model``). ``suggestions`` is null on every failure; every
     outcome is the caller's 200. ``reader`` is the allowance after this read, so the page's count
@@ -262,6 +262,11 @@ def _read_receipt(entity_id, user_id, data: bytes, mime: str, report_date: date 
             answer["suggestions"], report_date=report_date or now, today=now, places=2, max_amount=_MAX_AMOUNT,
             fetch=fx.frankfurter_rate,
         )
+        # what the AI answered, kept to compare with the line the person saves (the user,
+        # 2026-12-23); the page sends read_id back with the line
+        ai_allowance.record_answer(read_id, entity_id, user_id, ai_allowance.MODULE_PETTY_CASH,
+                                   answer["suggestions"])
+        answer["read_id"] = str(read_id)
     return {**answer, "document_warning": warning,
             "reader": {"enabled": True, **ai_allowance.status(entity_id, policy).as_dict()}}
 

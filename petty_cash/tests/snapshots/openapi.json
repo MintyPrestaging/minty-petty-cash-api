@@ -85,7 +85,7 @@
         ]
       },
       "patch": {
-        "description": "A line of this company's DRAFT, in place - multipart, each field only when it changes:\n``amount``, ``description``, ``supplier_id``, ``account_id``, one ``receipt`` that replaces the line's\nreceipts, ``remove_receipt_ids`` (repeatable) dropping some. Checked as adding is; a submitted\nreport's line is ``PATCH /reports/{id}/expense-lines/{id}``'s, so here it is a 409.",
+        "description": "A line of this company's DRAFT, in place - multipart, each field only when it changes:\n``amount``, ``description``, ``supplier_id``, ``account_id``, one ``receipt`` that replaces the line's\nreceipts, ``remove_receipt_ids`` (repeatable) dropping some, ``ai_read_id`` (a receipt read again). Checked as adding is; a submitted\nreport's line is ``PATCH /reports/{id}/expense-lines/{id}``'s, so here it is a 409.",
         "operationId": "petty_cash_routes_expenses_edit_expense_line",
         "parameters": [
           {
@@ -349,7 +349,7 @@
     },
     "/api/petty-cash/v1/companies/{entity_id}/reports/expenses/extract": {
       "post": {
-        "description": "Multipart ``receipt`` -> the model's suggestions for a line (``services/receipt_reader.py``,\non the engine shared with Payment Request's invoice reader). Who may ask (403) and the file\n(422) are refused with the Expenses step's sentences; past those, every outcome is 200\n``{suggestions, reason, reader}`` - switched off, the company's AI reads used up\n(``limit_reached``), too large, no accounts or suppliers, or any failure of the model is\n``suggestions: null`` with a reason; ``reader`` is the allowance after the read. Nothing is\nwritten but the read's ``ai_read`` row.",
+        "description": "Multipart ``receipt`` -> the model's suggestions for a line (``services/receipt_reader.py``,\non the engine shared with Payment Request's invoice reader). Who may ask (403) and the file\n(422) are refused with the Expenses step's sentences; past those, every outcome is 200\n``{suggestions, reason, reader}`` - switched off, the company's AI reads used up\n(``limit_reached``), too large, no accounts or suppliers, or any failure of the model is\n``suggestions: null`` with a reason; ``reader`` is the allowance after the read. Written: the\nread's ``ai_read`` row and, with suggestions, its ``ai_read_answer`` (what the AI answered; the\nanswer's ``read_id``, sent back with the line as ``ai_read_id``, links the two - 2026-12-23).",
         "operationId": "petty_cash_routes_expenses_extract_expense",
         "parameters": [],
         "responses": {

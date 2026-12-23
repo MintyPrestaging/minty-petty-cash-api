@@ -34,6 +34,7 @@ from minty_db.models import (
     XeroContactSync,
 )
 from minty_shared import fx, images
+from minty_shared.django import ai_allowance
 
 from petty_cash.files import storage
 from petty_cash.money import cents
@@ -208,10 +209,11 @@ CLEAR_EXCHANGE: dict = dict.fromkeys(fx.COLUMNS)
 
 def add_expense(report: Report, user, *, amount: Decimal, description: str, supplier: XeroContactSync,
                 account: AccountInfo, receipt: bytes, receipt_mime: str, receipt_name: str,
-                exchange: dict | None = None) -> ReportExpense:
+                exchange: dict | None = None, ai_read_id: uuid.UUID | None = None) -> ReportExpense:
     """Store one line on ``report`` with its receipt, recompute the totals, log it. The receipt is
     uploaded first; if the rows then fail, the upload is deleted again. ``exchange``: how a receipt
-    in another currency was converted (the six ``fx.COLUMNS``, checked by the route), or None."""
+    in another currency was converted (the six ``fx.COLUMNS``, checked by the route), or None.
+    ``ai_read_id``: the receipt reader's read the line came from (``link_reading``)."""
     if report.status != ReportStatus.DRAFT:
         raise ExpenseRefused(NOT_A_DRAFT)
     amount = cents(amount)
@@ -233,6 +235,8 @@ def add_expense(report: Report, user, *, amount: Decimal, description: str, supp
                                          file_size=stored_size, uploaded_by=user.id)
             ReportExpenseAttachment.objects.create(report_expense_id=line.id, attachment_id=attachment.id,
                                                    sort_order=0, xero_attachment_id="")
+            if ai_read_id is not None:
+                link_reading(ai_read_id, locked, user, line)
             recompute_totals(locked)
             locked.save()
             log_history(locked, user, action="added", field_changed="expense", old_value="previous_expenses",
@@ -296,13 +300,15 @@ KEEP_A_RECEIPT = "Every expense needs its receipt. Attach a new receipt before r
 
 def update_expense(report: Report, line: ReportExpense, user, *, amount: Decimal, description: str,
                    supplier: XeroContactSync | None, account: AccountInfo | None, receipt=None,
-                   remove_receipt_ids=(), exchange=KEEP_EXCHANGE) -> ReportExpense:
+                   remove_receipt_ids=(), exchange=KEEP_EXCHANGE,
+                   ai_read_id: uuid.UUID | None = None) -> ReportExpense:
     """Change a line of a DRAFT in place (Flask's ``update_expense``): the amount and description as
     given, ``supplier`` / ``account`` when they change (a new account renames the line), ``receipt``
     ``(bytes, mime, name)`` replacing the line's receipts, ``remove_receipt_ids`` dropping some - a
     line always keeps one. Recompute the totals and log it. The new receipt is uploaded first and
     deleted again if the rows then fail; replaced or removed files leave the bucket after the commit.
-    ``exchange``: ``KEEP_EXCHANGE`` (as it is), ``CLEAR_EXCHANGE``, or the six details to store."""
+    ``exchange``: ``KEEP_EXCHANGE`` (as it is), ``CLEAR_EXCHANGE``, or the six details to store.
+    ``ai_read_id``: a receipt read again while editing (``link_reading``)."""
     if report.status != ReportStatus.DRAFT:
         raise ExpenseRefused(NOT_A_DRAFT)
     amount = cents(amount)
@@ -343,6 +349,8 @@ def update_expense(report: Report, line: ReportExpense, user, *, amount: Decimal
                 replace_receipts(row, uploaded, user)
             elif remove:
                 _remove_receipts(row, remove)
+            if ai_read_id is not None:
+                link_reading(ai_read_id, locked, user, row)
             recompute_totals(locked)
             locked.save()
             log_history(locked, user, action="updated", field_changed="expense", old_value=f"expense_{row.id}",
@@ -353,6 +361,34 @@ def update_expense(report: Report, line: ReportExpense, user, *, amount: Decimal
     report.expense_total = locked.expense_total
     report.closing_balance = locked.closing_balance
     return row
+
+
+def link_reading(ai_read_id: uuid.UUID, report: Report, user, line: ReportExpense) -> bool:
+    """Inside the save's transaction: link the receipt reader's read to ``line`` and keep what the
+    person saved beside what the AI answered (the user, 2026-12-23) - the same keys as the reader's
+    suggestions, ids as the screens name them. Only the line's first save with this read is kept;
+    a read that is not this person's for this company is logged and the line still saves."""
+    account = AccountInfo.objects.filter(id=line.account_id).first()
+    supplier = XeroContactSync.objects.filter(id=line.contact_id).first()
+    columns = {name: getattr(line, name) for name in fx.COLUMNS}
+    entity_currency = (Entity.objects.filter(id=report.entity_id)
+                       .values_list("currency__currency_code", flat=True).first() or "").strip()
+    submitted = {
+        "supplier": {"value": supplier.name if supplier else "", "contact_id": public_id(supplier) if supplier else ""},
+        "account": {
+            "value": f"{account.xero_code or ''} {account.name or ''}".strip() if account else "",
+            "account_id": public_id(account) if account else "",
+            "code": (account.xero_code or "") if account else "",
+            "name": (account.name or "") if account else "",
+        },
+        "amount": {"value": format(cents(line.amount), "f")},
+        "description": {"value": line.description or ""},
+        "document_date": {"value": report.transaction_date.isoformat()},
+        "currency": columns["original_currency"] or entity_currency or "",
+        "exchange": ai_allowance.submitted_exchange(columns),
+    }
+    return ai_allowance.link_answer(ai_read_id, entity_id=report.entity_id, user_id=user.id,
+                                    module=ai_allowance.MODULE_PETTY_CASH, record_id=line.id, submitted=submitted)
 
 
 def delete_expense(report: Report, line: ReportExpense, user) -> Decimal:

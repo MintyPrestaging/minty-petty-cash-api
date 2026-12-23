@@ -132,6 +132,27 @@ minty-petty-cash-api's `python manage.py ai_policy`, never a release:
 - The in-process `RateLimiter` and `*_RATE_USER_PER_MIN`/`*_RATE_ENTITY_PER_HOUR` are gone (replaced).
 - **Production:** Vertex AI on its `global` endpoint (minty-shared v0.12; below).
 
+## What the AI answered, kept beside the line (the user, 2026-12-23)
+
+To compare what the AI read with what the person finally saved, a read that returns suggestions
+also writes an `ai_read_answer` row (minty-db v0.40; `ai_allowance.record_answer`, minty-shared-py
+v0.41): `answer` = the suggestions exactly as the page gets them, after the currency conversion.
+Values read off the receipt are stored there on purpose; they still never go in a log line. The
+answer carries `read_id` (the `ai_read` id) beside `suggestions`; a refused, failed or switched-off
+read has neither a row nor a `read_id`.
+
+The page sends it back as `ai_read_id` with the line - `POST /reports/expenses/lines`, and
+`PATCH /expense-lines/{id}` when a new receipt was read while editing. Inside the save's
+transaction `services/expenses.link_reading` links the line (`report_expense_id`) and stamps
+`submitted` with what was saved, under the answer's keys: `supplier` (`value`, `contact_id` as the
+screens name it), `account` (`value`, `account_id`, `code`, `name`), `amount`, `description`,
+`document_date` (the report's day), `currency` and `exchange` (the line's six columns under the
+reader's names, or null). Only the first save from a read is stamped; a line keeps the first read
+that was submitted with it. A read that is not this person's, this company's and Petty Cash's, or
+that already belongs to another line, is logged (`ai: answer not linked (...) read=<id>`) and the
+line saves anyway; an `ai_read_id` that is not a UUID is refused (422). Tests:
+`petty_cash/tests/test_ai_read_answer.py`.
+
 ## The prompt (owner, 2026-11-20: "simple like this first")
 
 One prompt for receipts and invoices, `minty_shared.ai_prompt` (minty-shared-py v0.10), in the

@@ -22,6 +22,8 @@ from django.conf import settings
 from minty_db.models import Bill, XeroContactSync
 from minty_shared import names
 
+from petty_cash.xero.client import send
+
 logger = logging.getLogger("petty-cash-api")
 
 #: Flask's for both contact calls.
@@ -41,6 +43,11 @@ class XeroContactUnavailable(Exception):
 #: at the start) or that entry fails (one found archived by name).
 ARCHIVED_IN_XERO = ("{name} is archived in Xero, so this wasn't published. Restore it in Xero, or pick another "
                     "contact, then publish again.")
+
+
+class XeroBusy(Exception):
+    """Xero still refused for its rate limit (429) after the waits ``client.send`` allows: the entry
+    fails with ``errors.XERO_BUSY``, never as a contact problem (2026-12-23)."""
 
 
 class XeroContactArchived(Exception):
@@ -68,8 +75,8 @@ def find_by_name(access_token: str, org, name: str, *, refuse_archived: bool = F
     if not key:
         return None
     try:
-        response = requests.get(f"{settings.XERO_API_BASE_URL}/Contacts", headers=_headers(access_token, org),
-                                params={"searchTerm": names.search_term(name), "page": 1}, timeout=TIMEOUT)
+        response = send("get", f"{settings.XERO_API_BASE_URL}/Contacts", headers=_headers(access_token, org),
+                        params={"searchTerm": names.search_term(name), "page": 1}, timeout=TIMEOUT)
     except requests.RequestException as exc:
         logger.error("Xero unreachable looking for contact %r: %s", name, exc)
         raise XeroContactUnavailable from None
@@ -95,9 +102,9 @@ def find_by_name(access_token: str, org, name: str, *, refuse_archived: bool = F
 def make_supplier(access_token: str, org, name: str) -> dict:
     """``name`` made in Xero as a supplier; Xero's contact. Raises ``XeroContactUnavailable``."""
     try:
-        response = requests.post(f"{settings.XERO_API_BASE_URL}/Contacts", headers=_headers(access_token, org),
-                                 json={"Contacts": [{"Name": name, "IsCustomer": False, "IsSupplier": True}]},
-                                 timeout=TIMEOUT)
+        response = send("post", f"{settings.XERO_API_BASE_URL}/Contacts", headers=_headers(access_token, org),
+                        json={"Contacts": [{"Name": name, "IsCustomer": False, "IsSupplier": True}]},
+                        timeout=TIMEOUT)
     except requests.RequestException as exc:
         logger.error("Xero unreachable making contact %r: %s", name, exc)
         raise XeroContactUnavailable from None
@@ -154,12 +161,14 @@ def xero_id_for(run, contact: XeroContactSync) -> str | None:
     """The ContactID a publish names for ``contact`` (C1): its own when linked, else Xero's of its
     name or a new supplier there - stored on this row. None when Xero can't be asked (logged): the
     entry fails rather than go without its contact. Raises ``XeroContactArchived`` when Xero has the
-    name only archived (the entry fails with ``ARCHIVED_IN_XERO``)."""
+    name only archived (the entry fails with ``ARCHIVED_IN_XERO``), ``XeroBusy`` on Xero's rate limit."""
     if contact.xero_contact_id:
         return contact.xero_contact_id
     try:
         made = found_or_made(run.access_token, run.org, contact.name, refuse_archived=True)
-    except XeroContactUnavailable:
+    except XeroContactUnavailable as unavailable:
+        if unavailable.status == 429:
+            raise XeroBusy from None
         return None
     return _store(run, contact, made["ContactID"], made.get("Name"))
 
@@ -168,15 +177,17 @@ def ensure_contact(run, contact_id: str, name: str | None) -> str | None:
     """A ContactID Xero knows: ``contact_id`` when Xero has it; when Xero lost it (404), Xero's
     contact of ``name`` or a new one - its id put on this company's Minty contacts that held the old
     one. None when Xero can't be asked (logged): the entry then fails. Raises ``XeroContactArchived``
-    when Xero has the name only archived."""
+    when Xero has the name only archived, ``XeroBusy`` on Xero's rate limit."""
     try:
-        response = requests.get(f"{settings.XERO_API_BASE_URL}/Contacts/{contact_id}",
-                                headers=_headers(run.access_token, run.org), timeout=TIMEOUT)
+        response = send("get", f"{settings.XERO_API_BASE_URL}/Contacts/{contact_id}",
+                        headers=_headers(run.access_token, run.org), timeout=TIMEOUT)
     except requests.RequestException as exc:
         logger.error("Publish: Xero unreachable checking contact %s: %s", contact_id, exc)
         return None
     if response.status_code == 200:
         return contact_id
+    if response.status_code == 429:
+        raise XeroBusy
     if response.status_code != 404:
         logger.error("Publish: checking contact %s answered %s", contact_id, response.status_code)
         return None
@@ -185,7 +196,9 @@ def ensure_contact(run, contact_id: str, name: str | None) -> str | None:
         return None
     try:
         new_id = found_or_made(run.access_token, run.org, name, refuse_archived=True)["ContactID"]
-    except XeroContactUnavailable:
+    except XeroContactUnavailable as unavailable:
+        if unavailable.status == 429:
+            raise XeroBusy from None
         return None
     if XeroContactSync.objects.filter(entity_id=run.entity.id, xero_contact_id=new_id).exists():
         logger.warning("Publish: Xero's contact %s for %r is already a Minty contact; posted with it", new_id, name)
@@ -215,8 +228,8 @@ def in_xero(access_token: str, org, guid: str) -> dict | None:
     target when a contact is fetched by its id), or None when Xero no longer has it (404). Raises
     ``XeroContactUnavailable``."""
     try:
-        response = requests.get(f"{settings.XERO_API_BASE_URL}/Contacts/{guid}", headers=_headers(access_token, org),
-                                timeout=TIMEOUT)
+        response = send("get", f"{settings.XERO_API_BASE_URL}/Contacts/{guid}", headers=_headers(access_token, org),
+                        timeout=TIMEOUT)
     except requests.RequestException as exc:
         logger.error("Xero unreachable checking contact %s: %s", guid, exc)
         raise XeroContactUnavailable from None

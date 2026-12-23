@@ -52,7 +52,7 @@ from minty_db.models import (
     XeroAccount,
     XeroContactSync,
 )
-from minty_shared import logctx
+from minty_shared import logctx, ratelimit
 from minty_shared.django.ui_events import record_job_error
 
 from core.xero_tokens import XeroTokenUnavailable, xero_token
@@ -72,6 +72,9 @@ RECONNECT = "I've lost access to your Xero account. Mind reconnecting it in Sett
 #: An archived contact the publish would restore, but another active contact has its name.
 NAME_TAKEN = "{name} is archived and another contact has its name. Merge them in Settings, then publish."
 XERO_UNANSWERED = "Xero didn't answer just now. Mind trying again in a moment?"
+#: Xero refusing for its rate limit (429) at the start, when the wait is too long for a person to sit
+#: through (``minty_shared.ratelimit``, 2026-12-23).
+XERO_BUSY = "Xero is busy just now. Wait a minute, then publish again."
 NO_TOKEN_SERVICE = "I couldn't reach Xero to start the publish. Try again in a moment."
 #: Petty Cash Settings not finished (the user, 2026-12-11: the three Petty Cash contacts are set there,
 #: and the app's pop-up links there). ``INCOMPLETE_CONTACTS`` when only contacts are missing.
@@ -122,9 +125,9 @@ def _restored_in_xero(entity_id, org: str, access_token: str, account: AccountIn
     answering, keeps the stored word (logged)."""
     guid = account.xero_account_id
     try:
-        response = requests.get(f"{settings.XERO_API_BASE_URL}/Accounts/{guid}",
-                                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json",
-                                         "Xero-Tenant-Id": org}, timeout=ACCOUNT_TIMEOUT)
+        response = client.send("get", f"{settings.XERO_API_BASE_URL}/Accounts/{guid}",
+                               headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json",
+                                        "Xero-Tenant-Id": org}, timeout=ACCOUNT_TIMEOUT)
     except requests.RequestException as exc:
         logger.warning("Publish: Xero unreachable checking archived account %s: %s", guid, exc)
         return False
@@ -198,7 +201,8 @@ def restore_archived(entity: Entity, report: Report, access_token: str, org: str
     - Archived in Xero (asked live; the sync copies only active contacts): merged into another ->
       followed through accounts-api's relink, as before; otherwise the publish is refused, 409
       ``contact_archived`` with the contact (the user, 2026-12-11, replacing the owner's 2026-12-02
-      restore in Xero): Minty never sets it ACTIVE there. Xero or accounts-api not answering -> 503.
+      restore in Xero): Minty never sets it ACTIVE there. Xero or accounts-api not answering -> 503
+      (``XERO_BUSY`` when Xero is refusing for its rate limit).
 
     Every linked contact is asked of Xero before anything changes, so a refusal leaves Xero and
     Minty's rows as they were. A contact not linked yet is searched by name at publish (C1): one
@@ -231,8 +235,8 @@ def restore_archived(entity: Entity, report: Report, access_token: str, org: str
             continue  # not in Xero yet: found or made at publish (C1)
         try:
             found = in_xero(access_token, org, contact.xero_contact_id)
-        except XeroContactUnavailable:
-            raise PublishRefused(XERO_UNANSWERED, 503) from None
+        except XeroContactUnavailable as unavailable:
+            raise PublishRefused(XERO_BUSY if unavailable.status == 429 else XERO_UNANSWERED, 503) from None
         if found is None or str(found.get("ContactStatus") or "ACTIVE").upper() != "ARCHIVED":
             continue  # active, or lost (found or made again at publish)
         target = found.get("MergedToContactID")
@@ -292,9 +296,10 @@ def sync_connection_status(entity: Entity, access_token: str) -> None:
     ``sync_entity_xero_status``): disconnected when its organisation is no longer listed. Never the
     other way (2026-12-14): Xero lists an organisation another company may hold, and connecting is
     accounts-api's callback's job, which checks the claim (``uq_entities_connected_xero_org``).
-    Xero not answering keeps the status as it is (logged)."""
+    Xero not answering keeps the status as it is (logged). ``entity.status`` follows."""
     try:
-        response = requests.get(CONNECTIONS_URL, headers={"Authorization": f"Bearer {access_token}"}, timeout=(10, 30))
+        response = client.send("get", CONNECTIONS_URL, headers={"Authorization": f"Bearer {access_token}"},
+                               timeout=(10, 30))
     except requests.RequestException as exc:
         logger.warning("Publish: Xero connections unreachable for company %s: %s", entity.id, exc)
         return
@@ -309,6 +314,7 @@ def sync_connection_status(entity: Entity, access_token: str) -> None:
         return
     if not listed and entity.status != "disconnected":
         Entity.objects.filter(id=entity.id).update(status="disconnected")
+        entity.status = "disconnected"
         logger.info("Publish: company %s is no longer connected in Xero; status updated", entity.id)
 
 
@@ -338,8 +344,13 @@ def start_publish(entity_id, report: Report, person) -> dict:
         # Only accounts-api's connect makes it connected again (``sync_connection_status``).
         logger.warning("Publish: company %s is marked disconnected; refused, reconnect asked", entity_id)
         raise PublishRefused(RECONNECT, 400, reconnect=True)
-    if entity.status != "connected":
-        sync_connection_status(entity, token.access_token)
+    # Asked every time, `connected` included (2026-12-23): Minty removed under Xero's Connected Apps
+    # leaves the token working and the company reading connected, and Xero then answers 403 to
+    # everything - ten companies were told to "try again" on 2026-12-21.
+    sync_connection_status(entity, token.access_token)
+    if entity.status == "disconnected":
+        logger.warning("Publish: company %s is no longer connected in Xero; refused, reconnect asked", entity_id)
+        raise PublishRefused(RECONNECT, 400, reconnect=True)
     if report.status == "draft":
         raise PublishRefused(DRAFT, 409)
     errors = system_account_errors(entity_id, report.id)
@@ -482,7 +493,8 @@ def run_publish(entity_id, report_id, user_id, prior) -> None:
             return
         run = Run(entity=entity, access_token=token.access_token, org=str(token.xero_org_id or entity.xero_org_id),
                   currency=currency_code(entity_id))
-        result = publish_report(run, report, _retry_filter(report, prior))
+        with ratelimit.patient():  # a background run waits out Xero's rate limit (2026-12-23)
+            result = publish_report(run, report, _retry_filter(report, prior))
         _finish(report_id, user_id, result)
         if result.get("failed", 1):
             record_job_error(PUBLISH_JOB, PublishIncomplete(result), entity_id=entity_id, user_id=user_id)

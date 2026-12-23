@@ -21,6 +21,7 @@ from minty_shared import images
 
 from petty_cash.files import storage
 from petty_cash.files.receipt_keys import safe_stem
+from petty_cash.xero.client import send
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -46,7 +47,7 @@ def first_receipt_key(line) -> str | None:
 def _associations(run, object_id) -> list[dict] | None:
     """The files on a Xero object; None when unknown (never delete on a guess)."""
     try:
-        response = requests.get(f"{FILES_API}/Associations/{object_id}", headers=_headers(run), timeout=(10, 30))
+        response = send("get", f"{FILES_API}/Associations/{object_id}", headers=_headers(run), timeout=(10, 30))
     except requests.RequestException as exc:
         logger.warning("Publish: could not list Xero files on %s: %s", object_id, exc)
         return None
@@ -74,8 +75,8 @@ def _already_attached(associations: list[dict], name: str, data: bytes) -> bool:
 def _upload(run, name: str, data: bytes, content_type: str) -> str | None:
     try:
         # The multipart part name must be the file name, extension and all, or Xero refuses it.
-        response = requests.post(f"{FILES_API}/Files", headers=_headers(run),
-                                 files={name: (name, data, content_type)}, timeout=(10, 60))
+        response = send("post", f"{FILES_API}/Files", headers=_headers(run),
+                        files={name: (name, data, content_type)}, timeout=(10, 60))
     except requests.RequestException as exc:
         logger.error("Publish: uploading %s to Xero failed: %s", name, exc)
         return None
@@ -95,9 +96,9 @@ def _upload(run, name: str, data: bytes, content_type: str) -> str | None:
 
 def _associate(run, file_id: str, object_id: str) -> bool:
     try:
-        response = requests.post(f"{FILES_API}/Files/{file_id}/Associations",
-                                 headers=_headers(run, **{"Content-Type": "application/json"}),
-                                 json={"ObjectId": str(object_id), "ObjectGroup": "BankTransaction"}, timeout=(10, 30))
+        response = send("post", f"{FILES_API}/Files/{file_id}/Associations",
+                        headers=_headers(run, **{"Content-Type": "application/json"}),
+                        json={"ObjectId": str(object_id), "ObjectGroup": "BankTransaction"}, timeout=(10, 30))
     except requests.RequestException as exc:
         logger.error("Publish: attaching file %s to %s failed: %s", file_id, object_id, exc)
         return False
@@ -110,7 +111,7 @@ def _associate(run, file_id: str, object_id: str) -> bool:
 def _delete(run, file_ids: list[str]) -> None:
     for file_id in file_ids:
         try:
-            response = requests.delete(f"{FILES_API}/Files/{file_id}", headers=_headers(run), timeout=(10, 30))
+            response = send("delete", f"{FILES_API}/Files/{file_id}", headers=_headers(run), timeout=(10, 30))
             if response.status_code not in (200, 204):
                 logger.warning("Publish: could not delete superseded Xero file %s: %s", file_id, response.status_code)
         except requests.RequestException as exc:

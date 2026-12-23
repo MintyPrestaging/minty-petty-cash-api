@@ -10,6 +10,7 @@ import logging
 
 import requests
 from django.conf import settings
+from minty_shared import ratelimit
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -26,22 +27,31 @@ def headers(access_token: str, xero_org_id) -> dict[str, str]:
     }
 
 
+def send(verb: str, url: str, **kwargs) -> requests.Response:
+    """Every call to Xero (accounting, files, connections): ``requests.<verb>(url, **kwargs)``, sent
+    again after a 429 when Xero's wait is one ``minty_shared.ratelimit`` allows - short while a person
+    waits, up to a minute inside the publish worker (``ratelimit.patient``). Raises
+    ``requests.RequestException`` when Xero can't be reached."""
+    where = url.split("?", 1)[0].removeprefix(settings.XERO_API_BASE_URL)
+    return ratelimit.call(lambda: getattr(requests, verb)(url, **kwargs), what=f"Xero {verb.upper()} {where}")
+
+
 def get(path: str, access_token: str, xero_org_id, *, params=None) -> requests.Response:
     """``GET {XERO_API_BASE_URL}/{path}``. Raises ``requests.RequestException`` when Xero can't be reached."""
-    return requests.get(f"{settings.XERO_API_BASE_URL}/{path}", headers=headers(access_token, xero_org_id),
-                        params=params, timeout=TIMEOUT)
+    return send("get", f"{settings.XERO_API_BASE_URL}/{path}", headers=headers(access_token, xero_org_id),
+                params=params, timeout=TIMEOUT)
 
 
 def post(path: str, access_token: str, xero_org_id, payload: dict) -> requests.Response:
     """``POST {XERO_API_BASE_URL}/{path}`` with a JSON body. Raises ``requests.RequestException``."""
-    return requests.post(f"{settings.XERO_API_BASE_URL}/{path}", headers=headers(access_token, xero_org_id),
-                         data=json.dumps(payload), timeout=TIMEOUT)
+    return send("post", f"{settings.XERO_API_BASE_URL}/{path}", headers=headers(access_token, xero_org_id),
+                data=json.dumps(payload), timeout=TIMEOUT)
 
 
 def put(path: str, access_token: str, xero_org_id, payload: dict) -> requests.Response:
     """``PUT {XERO_API_BASE_URL}/{path}`` with a JSON body (Xero's create for invoices)."""
-    return requests.put(f"{settings.XERO_API_BASE_URL}/{path}", headers=headers(access_token, xero_org_id),
-                        data=json.dumps(payload), timeout=TIMEOUT)
+    return send("put", f"{settings.XERO_API_BASE_URL}/{path}", headers=headers(access_token, xero_org_id),
+                data=json.dumps(payload), timeout=TIMEOUT)
 
 
 def parse_id(response_text: str | None, collection: str, id_field: str) -> str:

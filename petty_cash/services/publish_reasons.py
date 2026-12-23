@@ -45,6 +45,7 @@ from core.xero_tokens import XeroTokenUnavailable, xero_token
 from petty_cash.days import entity_zone, local
 from petty_cash.people import OLD_SITE_PUBLISHER, entity_subscriber, shown_name
 from petty_cash.services.xero_settings import account_for_role, contact_for_role
+from petty_cash.xero import client
 from petty_cash.xero.errors import PublishFailureReason
 from petty_cash.xero.steps import DEPS_CASH_SALES, DEPS_DEPOSIT, DEPS_DISCREPANCY
 
@@ -96,7 +97,8 @@ def _live_contact_active(entity_id, xero_contact_id: str) -> bool | None:
     except XeroTokenUnavailable:
         return None
     try:
-        response = requests.get(
+        response = client.send(
+            "get",
             f"{settings.XERO_API_BASE_URL}/Contacts/{xero_contact_id}",
             headers={"Authorization": f"Bearer {token.access_token}", "Accept": "application/json",
                      "Xero-Tenant-Id": str(token.xero_org_id)},

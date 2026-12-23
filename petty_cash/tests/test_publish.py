@@ -48,10 +48,11 @@ REASON = {"text": "No account code for Fees", "resolved": True}
 
 
 class _Response:
-    def __init__(self, status, body=None, text=None):
+    def __init__(self, status, body=None, text=None, headers=None):
         self.status_code = status
         self._body = body
         self.text = text if text is not None else json.dumps(body)
+        self.headers = headers or {}
 
     def json(self):
         if self._body is None:
@@ -61,7 +62,8 @@ class _Response:
 
 class FakeXero:
     """Xero's accounting and files APIs. ``answers[(method, path prefix)]`` overrides an answer
-    (a ``_Response`` or an exception); every call lands in ``calls`` as ``(method, path, body)``."""
+    (a ``_Response`` or an exception; a list is answered in turn, then the usual answer); every call
+    lands in ``calls`` as ``(method, path, body)``."""
 
     def __init__(self):
         self.calls: list[tuple[str, str, object]] = []
@@ -80,6 +82,10 @@ class FakeXero:
     def _override(self, method, path):
         for (m, prefix), answer in self.answers.items():
             if m == method and path.startswith(prefix):
+                if isinstance(answer, list):
+                    if not answer:
+                        continue
+                    answer = answer.pop(0)
                 if isinstance(answer, Exception):
                     raise answer
                 return answer
@@ -409,6 +415,75 @@ def test_a_disconnected_company_whose_organisation_another_company_holds_is_aske
     assert (resp.status_code, resp.json()) == (400, {"error": pub.RECONNECT, "reconnect": True})
     assert Entity.objects.get(id=mapped.entity.id).status == "disconnected"
     assert Entity.objects.get(id=holder.id).status == "connected" and threads == []
+
+
+def _limited(seconds, problem="minute"):
+    """Xero's rate-limit refusal (429) and the wait it names."""
+    return _Response(429, {"Title": "Rate limit"}, headers={"Retry-After": str(seconds), "X-Rate-Limit-Problem": problem})
+
+
+@pytest.fixture
+def slept(monkeypatch) -> list:
+    from minty_shared import ratelimit
+
+    waits = []
+    monkeypatch.setattr(ratelimit, "sleep", waits.append)
+    return waits
+
+
+def test_a_connection_removed_on_xeros_side_is_marked_disconnected_and_asked_to_reconnect(
+        client, mapped, xero, threads):
+    """2026-12-21: ten companies still read `connected` after Minty was removed under Xero's Connected
+    Apps; Xero answered 403 and the publish said "try again" (503). The start asks Xero's connections
+    every time: the organisation gone, the company is disconnected and the person asked to reconnect."""
+    xero.answers[("GET", "connections")] = _Response(200, [{"tenantId": "another-org"}])
+    xero.answers[("GET", "Organisation")] = _Response(403, {"Title": "Forbidden"})
+    xero.answers[("GET", "Contacts")] = _Response(403, {"Title": "Forbidden"})
+    report, *_ = _full_day(mapped)
+
+    resp = _publish(client, mapped, report.id)
+
+    assert (resp.status_code, resp.json()) == (400, {"error": pub.RECONNECT, "reconnect": True})
+    assert Entity.objects.get(id=mapped.entity.id).status == "disconnected"
+    assert Report.objects.get(id=report.id).publishing_status != "publishing" and threads == []
+    assert [(m, p) for m, p, _ in xero.calls if p != "connections"] == []  # nothing asked of the organisation
+
+
+def test_a_connected_company_still_listed_by_xero_publishes(client, mapped, xero, threads):
+    report, *_ = _full_day(mapped)
+
+    assert _publish(client, mapped, report.id).status_code == 202
+    assert ("GET", "connections", None) in xero.calls
+    assert Entity.objects.get(id=mapped.entity.id).status == "connected"
+
+
+def test_xero_not_answering_its_connections_keeps_the_status_and_publishes(client, mapped, xero, threads):
+    xero.answers[("GET", "connections")] = requests.ConnectionError("down")
+    report, *_ = _full_day(mapped)
+
+    assert _publish(client, mapped, report.id).status_code == 202
+    assert Entity.objects.get(id=mapped.entity.id).status == "connected"
+
+
+def test_a_short_rate_limit_at_the_start_is_waited_out(client, mapped, xero, threads, slept):
+    xero.answers[("GET", "Contacts/")] = [_limited(2)]
+    report, *_ = _full_day(mapped)
+
+    assert _publish(client, mapped, report.id).status_code == 202
+    assert slept == [2.0]
+
+
+def test_a_busy_xero_at_the_start_says_busy_and_starts_nothing(client, mapped, xero, threads, slept):
+    """A person is waiting: a long rate limit is not waited out at the start, and the answer says
+    Xero is busy - not that it didn't answer."""
+    xero.answers[("GET", "Contacts/")] = _limited(40)
+    report, *_ = _full_day(mapped)
+
+    resp = _publish(client, mapped, report.id)
+
+    assert (resp.status_code, resp.json()) == (503, {"error": pub.XERO_BUSY})
+    assert slept == [] and threads == []
+    assert Report.objects.get(id=report.id).publishing_status != "publishing"
 
 
 def test_an_unknown_or_another_companys_report_is_404(client, mapped, xero, threads):
@@ -848,6 +923,58 @@ def test_xero_not_answering_for_a_contact_fails_that_entry_never_posts_it_withou
 
     assert report.publishing_status == "failed"
     assert xero.sent("POST", "BankTransactions") == [] and xero.sent("POST", "Contacts") == []
+
+
+def test_the_worker_waits_out_xeros_rate_limit_and_the_day_publishes(mapped, xero, slept):
+    """2026-12-16/21: a 17-line report spends Xero's 60 calls a minute by itself, and each 429 failed its
+    entry ("partly published"). The worker waits as long as Xero says, then goes on."""
+    report, *_ = _full_day(mapped)
+    xero.answers[("GET", "Contacts/")] = [_limited(20)]
+    xero.answers[("POST", "BankTransactions")] = [_limited(30)]
+    xero.answers[("POST", "Files")] = [_limited(5)]
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "completed"
+    assert slept == [20.0, 30.0, 5.0]
+    assert not ReportHistory.objects.filter(report_id=report.id, action="publish_failed").exists()
+
+
+def test_a_contact_check_xero_keeps_refusing_says_busy_not_a_contact_problem(mapped, xero, slept):
+    """Xero's daily limit is never waited for; the entry's reason says Xero is busy, never "couldn't
+    find or add the contact" (2026-12-15: the person read a contact problem that did not exist)."""
+    report = _report(mapped, expense_total=10)
+    _line(mapped, report, "Coffee", 10)
+    xero.answers[("GET", "Contacts/")] = _limited(2, problem="day")
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "failed"
+    texts = _failure_texts(report)
+    assert any(steps.XERO_BUSY in t for t in texts)
+    assert not any("couldn't find or add" in t for t in texts)
+    assert xero.sent("POST", "BankTransactions") == [] and slept == []
+
+
+def test_a_new_contact_xero_keeps_refusing_says_busy_too(mapped, xero, slept):
+    report = _report(mapped, expense_total=10)
+    _own_line(mapped, report, "Coffee", 10, "Kee Wah")
+    xero.answers[("GET", "Contacts")] = _limited(2, problem="day")
+
+    report = _run(mapped, report)
+
+    texts = _failure_texts(report)
+    assert any(steps.XERO_BUSY in t for t in texts) and not any("couldn't find or add" in t for t in texts)
+
+
+def test_a_refused_entry_after_the_waits_says_busy(mapped, xero, slept):
+    report = _report(mapped, expense_total=10)
+    _line(mapped, report, "Coffee", 10)
+    xero.answers[("POST", "BankTransactions")] = _limited(2, problem="day")
+
+    report = _run(mapped, report)
+
+    assert any(steps.XERO_BUSY in t for t in _failure_texts(report))
 
 
 # ---- GET /reports/{id}/publishing-status -----------------------------------------------------

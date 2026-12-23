@@ -29,11 +29,13 @@ from petty_cash.xero import client, publish_record
 from petty_cash.xero import errors as pub_err
 from petty_cash.xero.contacts import (
     ARCHIVED_IN_XERO,
+    XeroBusy,
     XeroContactArchived,
     ensure_contact,
     xero_id_for,
 )
 from petty_cash.xero.errors import (
+    XERO_BUSY,
     XERO_CURRENCY,
     PublishFailureReason,
     currency_refusal,
@@ -87,11 +89,14 @@ NO_ACCOUNT = "this expense has no account. Choose one, then publish again."
 
 def _contact_id(run: Run, contact) -> tuple[str | None, str]:
     """``contact``'s ContactID (``xero_id_for``) and the entry's reason should it be None: the
-    archived sentence when Xero has its name only archived (the user, 2026-12-11)."""
+    archived sentence when Xero has its name only archived (the user, 2026-12-11), ``XERO_BUSY`` on
+    Xero's rate limit (2026-12-23)."""
     try:
         found = xero_id_for(run, contact)
     except XeroContactArchived:
         return None, ARCHIVED_IN_XERO.format(name=contact.name)
+    except XeroBusy:
+        return None, XERO_BUSY
     return found, CONTACT_NOT_IN_XERO.format(name=contact.name)
 
 
@@ -137,6 +142,9 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
                 valid = ensure_contact(run, contact_id, contact_name)
             except XeroContactArchived:
                 _module_error(run, label, ARCHIVED_IN_XERO.format(name=contact_name or contact_id), meta)
+                return False
+            except XeroBusy:
+                _module_error(run, label, XERO_BUSY, meta)
                 return False
             if not valid:
                 _module_error(run, label, CONTACT_NOT_IN_XERO.format(name=contact_name or contact_id), meta)

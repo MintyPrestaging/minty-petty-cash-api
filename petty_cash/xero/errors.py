@@ -44,6 +44,9 @@ XERO_RECONCILED = (
     "this entry is already reconciled in Xero, so it cannot be changed there. "
     "Unreconcile it in Xero, then publish again"
 )
+#: Xero still refusing for its rate limit (429) once the publish has waited what it may (2026-12-23,
+#: ``minty_shared.ratelimit``): nothing is wrong with the entry.
+XERO_BUSY = "Xero is busy just now, wait a minute and publish again"
 XERO_HAS_PAYMENT = (
     "this entry already has a payment or credit note against it in Xero, so it "
     "cannot be changed. Remove that in Xero, then publish again"
@@ -211,7 +214,7 @@ def translate_xero_error(
     if status_code == 403:
         return "no permission to post this in Xero"
     if status_code == 429:
-        return "Xero is busy, please try again shortly"
+        return XERO_BUSY
 
     # ── Pull a message out of the Xero error body ────────────────────────────
     message = ""

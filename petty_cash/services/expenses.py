@@ -31,6 +31,7 @@ from minty_db.models import (
     Report,
     ReportExpense,
     ReportExpenseAttachment,
+    XeroContact,
     XeroContactSync,
 )
 from minty_shared import fx, images
@@ -110,7 +111,9 @@ def _by_public_id(rows, xero_field: str, value):
 
 
 def find_supplier(entity_id, value) -> XeroContactSync | None:
-    return _by_public_id(suppliers(entity_id), "xero_contact_id", value)
+    """The supplier a screen named - one archived in Xero included, so a line already on it still
+    saves; its publish then says it is archived (the user, 2026-12-11)."""
+    return _by_public_id(company_suppliers(entity_id), "xero_contact_id", value)
 
 
 def find_account(entity_id, value, keep_id=None) -> AccountInfo | None:
@@ -143,7 +146,15 @@ def suppliers(entity_id):
     ones are off every picker (owner, 2026-11-12: a deleted contact leaves the lists). As Payment
     Request's list (the user, 2026-11-23): with a Xero organisation, its contacts and those with no
     organisation recorded (made in Minty, or older rows) - never one of an organisation the company
-    was connected to before; with none, every contact."""
+    was connected to before; with none, every contact. Never one archived in Xero."""
+    archived_in_xero = XeroContact.objects.filter(entity_id=entity_id, xero_guid=OuterRef("xero_contact_id"),
+                                                  xero_org_id=OuterRef("xero_org_id"), status="ARCHIVED")
+    # archived in Xero (accounts-api's sync notes it on the copy): off the picker (TESTING, 2026-12-24)
+    return company_suppliers(entity_id).exclude(Exists(archived_in_xero))
+
+
+def company_suppliers(entity_id):
+    """Active, unmerged and the company's own (``org_scope``), A to Z."""
     rows = XeroContactSync.objects.filter(entity_id=entity_id, record_status="active", merged_into__isnull=True)
     return rows.filter(org_scope(entity_id)).order_by(Lower("name"))
 

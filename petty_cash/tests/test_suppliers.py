@@ -277,6 +277,54 @@ def test_the_lists_hold_the_current_organisation_s_contacts_and_minty_s_own(conn
     assert set(suppliers(entity_id)) == {mine, own, old}
 
 
+def test_a_contact_archived_in_xero_is_off_the_picker_but_a_line_on_it_still_saves(connected):
+    """accounts-api's sync notes a contact archived in Xero on its copy (TESTING, 2026-12-24: "24 Locks"
+    stayed offered). The picker leaves it out; a line already on it still names it, so an edit to the
+    line saves and the publish says it is archived (the user, 2026-12-11). Restored in Xero, it is back."""
+    from minty_db.models import XeroContact
+
+    from petty_cash.services.expenses import find_supplier, public_id, suppliers
+
+    entity_id = connected.entity.id
+    copy = XeroContact.objects.create(entity_id=entity_id, xero_org_id=ORG, xero_guid="con-locks",
+                                      name="24 Locks", status="ARCHIVED")
+    locks = XeroContactSync.objects.create(entity_id=entity_id, xero_contact_id="con-locks", xero_org_id=ORG,
+                                           name="24 Locks", xero_contact_link_id=copy.id)
+    # a copy found by its Xero id even when the row's link was never set
+    XeroContact.objects.create(entity_id=entity_id, xero_org_id=ORG, xero_guid="con-unlinked",
+                               name="Unlinked Ltd", status="ARCHIVED")
+    unlinked = XeroContactSync.objects.create(entity_id=entity_id, xero_contact_id="con-unlinked",
+                                              xero_org_id=ORG, name="Unlinked Ltd")
+    open_one = XeroContactSync.objects.create(entity_id=entity_id, xero_contact_id="con-open", xero_org_id=ORG,
+                                              name="Open Ltd")
+
+    assert list(suppliers(entity_id)) == [open_one]
+    assert find_supplier(entity_id, public_id(locks)) == locks
+    assert find_supplier(entity_id, public_id(unlinked)) == unlinked
+
+    XeroContact.objects.filter(id=copy.id).update(status="ACTIVE")
+    assert set(suppliers(entity_id)) == {locks, open_one}
+
+
+def test_adding_a_name_archived_in_xero_is_that_supplier_never_a_second(client, connected, http):
+    """Off the picker, the name is still the company's: "+ Add" with it answers the same row and asks
+    Xero nothing; its publish says it is archived in Xero (the user, 2026-12-11)."""
+    from minty_db.models import XeroContact
+
+    copy = XeroContact.objects.create(entity_id=connected.entity.id, xero_org_id=ORG, xero_guid="con-locks",
+                                      name="24 Locks", status="ARCHIVED")
+    locks = XeroContactSync.objects.create(entity_id=connected.entity.id, xero_contact_id="con-locks",
+                                           xero_org_id=ORG, name="24 Locks", xero_contact_link_id=copy.id)
+
+    resp = _post(client, connected, {"name": "24 locks"})
+
+    assert resp.status_code in (200, 201) and resp.json()["id"] == "con-locks"
+    assert XeroContactSync.objects.filter(entity_id=connected.entity.id).count() == 1
+    assert http.searched == [] and http.sent == []  # no token asked for, nothing searched or made
+    locks.refresh_from_db()
+    assert locks.record_status == "active"
+
+
 def test_a_name_only_another_organisation_holds_is_a_new_supplier_here(client, connected, http):
     """Never the old organisation's contact - it is on no list here and Xero would not know it."""
     old = XeroContactSync.objects.create(entity_id=connected.entity.id, xero_contact_id="con-old",

@@ -25,7 +25,7 @@ from minty_db.models import Entity, XeroContact, XeroContactSync
 from minty_shared import names
 
 from core.xero_tokens import XeroTokenUnavailable, xero_token
-from petty_cash.services.expenses import org_scope, suppliers
+from petty_cash.services.expenses import company_suppliers, org_scope
 from petty_cash.services.xero_settings import minty_on_its_own
 from petty_cash.xero.contacts import XeroContactUnavailable, found_or_made, take_xero_name
 
@@ -49,8 +49,9 @@ class SupplierRefused(Exception):
 
 def _held(entity_id, name: str) -> XeroContactSync | None:
     """The company's supplier of that name (case, spaces and punctuation ignored) on its lists
-    (``expenses.suppliers``: never one of an organisation it was connected to before), if any."""
-    return next((c for c in suppliers(entity_id) if names.same_name(c.name, name)), None)
+    (``expenses.company_suppliers``: never one of an organisation it was connected to before), if any -
+    one archived in Xero included, off the picker but still that supplier, never a second one."""
+    return next((c for c in company_suppliers(entity_id) if names.same_name(c.name, name)), None)
 
 
 def _kept_in_minty(entity: Entity, name: str) -> XeroContactSync:

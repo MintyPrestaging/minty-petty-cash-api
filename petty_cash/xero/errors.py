@@ -47,6 +47,12 @@ XERO_RECONCILED = (
 #: Xero still refusing for its rate limit (429) once the publish has waited what it may (2026-12-23,
 #: ``minty_shared.ratelimit``): nothing is wrong with the entry.
 XERO_BUSY = "Xero is busy just now, wait a minute and publish again"
+#: Xero refusing to change a transaction it still has, for a reason it doesn't name ("not of valid
+#: status for modification", 2026-12-24): one deleted or voided in Xero is made again instead.
+XERO_NOT_CHANGEABLE = (
+    "Xero won't let this entry be changed. Check it in Xero (locked period, or changed there), "
+    "then publish again"
+)
 #: A line's transaction is in Xero but its receipt is not (2026-12-24): publishing again sends it.
 RECEIPT_NOT_IN_XERO = "the receipt didn't reach Xero, publish again to send it"
 XERO_HAS_PAYMENT = (

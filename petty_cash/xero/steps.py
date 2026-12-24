@@ -40,6 +40,7 @@ from petty_cash.xero.errors import (
     XERO_BUSY,
     XERO_CURRENCY,
     XERO_HAS_PAYMENT,
+    XERO_NOT_CHANGEABLE,
     XERO_RECONCILED,
     PublishFailureReason,
     currency_refusal,
@@ -146,6 +147,7 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
         logger.error("Publish: company %s has no currency; %s not posted", run.entity.id, label)
         _module_error(run, label, NO_CURRENCY, meta)
         return False
+    given_contact = contact_id  # Minty's, for making it again below (contact_id becomes Xero's)
     try:
         if contact_id:
             try:
@@ -182,11 +184,39 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
     if response.status_code != 200:
         logger.error("Publish: Xero refused a bank transaction (%s): %s %s", label, response.status_code,
                      (response.text or "")[:500])
+        if existing_id and response.status_code in (400, 404) and _transaction_gone(run, existing_id):
+            # deleted or voided in Xero (Dine at Venus 2, 2026-12-23: "not of valid status for
+            # modification" for good): made again, and the caller records the new one
+            logger.warning("Publish: transaction %s is gone from Xero; %s made again", existing_id, label)
+            return bank_transaction(run, day, kind=kind, purpose=purpose, contact_id=given_contact,
+                                    bank_account_id=bank_account_id, line_items=line_items, label=label,
+                                    meta=meta, subject=subject, contact_name=contact_name)
         why = translate_xero_error(response.status_code, response.text, subject=subject)
+        if existing_id and "not of valid status" in (response.text or "").lower():
+            why = XERO_NOT_CHANGEABLE
         _module_error(run, label, why, meta if why in _RECHECKED_REFUSALS else {**meta, "cause": "refused"})
         return False
     created = client.parse_id(response.text, "BankTransactions", "BankTransactionID")
     return created or True
+
+
+def _transaction_gone(run: Run, transaction_id: str) -> bool:
+    """True when Xero no longer has the bank transaction to update: 404, DELETED or VOIDED. Xero not
+    answering is not gone (the refusal stands)."""
+    try:
+        response = client.get(f"BankTransactions/{transaction_id}", run.access_token, run.org)
+    except requests.RequestException as exc:
+        logger.error("Publish: reading transaction %s failed: %s", transaction_id, exc)
+        return False
+    if response.status_code == 404:
+        return True
+    if response.status_code != 200:
+        return False
+    try:
+        found = (response.json().get("BankTransactions") or [{}])[0]
+    except (ValueError, AttributeError, IndexError):
+        return False
+    return str(found.get("Status") or "").upper() in ("DELETED", "VOIDED")
 
 
 def _receipt_in_xero(run: Run, line: ReportExpense, transaction_id, label: str, meta: dict) -> bool:

@@ -41,6 +41,7 @@ from petty_cash.services import publish as pub
 from petty_cash.tests.conftest import headers, make_entity, make_report, make_user, url
 from petty_cash.tests.test_close import D3
 from petty_cash.xero import publish_record, receipts, steps
+from petty_cash.xero.errors import XERO_NOT_CHANGEABLE
 
 pytestmark = pytest.mark.django_db
 ORG = "org-1"
@@ -793,6 +794,55 @@ def test_a_republish_updates_what_this_report_made_instead_of_duplicating(mapped
     # A transfer can't be edited: the recorded one is deleted, then made again.
     assert f"BankTransfers/{before['deposit']['id']}" in paths
     assert xero.sent("POST", f"BankTransfers/{before['deposit']['id']}") == [{"Status": "DELETED"}]
+
+
+NOT_MODIFIABLE = {"Elements": [{"ValidationErrors": [
+    {"Message": "Bank Transaction not of valid status for modification"}]}],
+    "Message": "A validation exception occurred"}
+
+
+@pytest.mark.parametrize("gone", [
+    _Response(200, {"BankTransactions": [{"BankTransactionID": "x", "Status": "DELETED"}]}),
+    _Response(200, {"BankTransactions": [{"BankTransactionID": "x", "Status": "VOIDED"}]}),
+    _Response(404, {}),
+])
+def test_a_transaction_deleted_or_voided_in_xero_is_made_again(mapped, xero, gone):
+    """Dine at Venus 2, 2026-12-23: the bookkeeper deleted the expenses' bank transactions in Xero,
+    so every republish got Xero's 'not of valid status for modification' for good. Now the publish
+    asks Xero for the transaction, and one deleted, voided or gone is made again (and recorded)."""
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
+    xero.answers[("POST", f"BankTransactions/{old}")] = [_Response(400, NOT_MODIFIABLE)]
+    xero.answers[("GET", f"BankTransactions/{old}")] = gone
+    xero.calls.clear()
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "completed"
+    made = [b for b in xero.sent("POST", "BankTransactions") if "bankTransactionID" not in b["bankTransactions"][0]]
+    assert len(made) == 1
+    new = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
+    assert new != old
+    assert any(p.startswith("Files") for m, p, _ in xero.calls if m == "POST")  # its receipt goes too
+
+
+def test_a_transaction_xero_still_has_but_will_not_change_says_so_in_mintys_words(mapped, xero):
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
+    xero.answers[("POST", f"BankTransactions/{old}")] = [_Response(400, NOT_MODIFIABLE)]
+    xero.answers[("GET", f"BankTransactions/{old}")] = _Response(
+        200, {"BankTransactions": [{"BankTransactionID": old, "Status": "AUTHORISED"}]})
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "failed"
+    texts = [i["text"] for i in json.loads(ReportHistory.objects.filter(
+        report_id=report.id, action="publish_failed").latest("created_at").new_value)]
+    assert len(texts) == 1 and "not of valid status" not in texts[0]
+    assert texts[0].endswith(XERO_NOT_CHANGEABLE)
+    assert publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"] == old
 
 
 def test_a_record_from_another_xero_organisation_is_ignored(mapped, xero):

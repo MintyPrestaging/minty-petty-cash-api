@@ -209,6 +209,16 @@ def _resolve_item(entity_id, report_id, item: dict, cache: dict) -> tuple[bool, 
     if targets is not None:
         if not targets:
             return True, True  # the line was removed: nothing left to fix
+        # What Minty's copies can't tell (2026-12-24): a receipt that didn't reach Xero needs a
+        # publish; a line Xero refused (498 reads ACTIVE in the copy) stays open while it keeps
+        # the account that was sent.
+        if item.get("cause") == "receipt":
+            return False, True
+        sent = str(item.get("sent_account_code") or "").strip()
+        if item.get("cause") == "refused" and sent and any(
+            str((line.account.xero_code if line.account else "") or "").strip() == sent for line in targets
+        ):
+            return False, True
         resolved = _petty_cash_not_known_bad(entity_id) and all(
             _contact_active(entity_id, line.contact.xero_contact_id if line.contact else None, cache)
             and _account_not_known_bad(entity_id, line.account.xero_code if line.account else None)

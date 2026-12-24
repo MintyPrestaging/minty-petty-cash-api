@@ -253,6 +253,14 @@ until then they were asked of Flask's `POST /api/internal/xero/publish-reasons`.
   held against the person. A text-only row finds its line by the name in `Expense '<item>'`. Every
   expense posts into the petty cash account, so a mapped one that is no longer ACTIVE holds the
   reason open too (2026-11-13).
+- **A line Xero refused, or whose receipt didn't reach Xero (2026-12-24)** carries a `cause`
+  (`"refused"` or `"receipt"`) and the account code it was sent with (`sent_account_code`). A
+  receipt failure stays open until the report publishes. A refusal stays open while the line keeps
+  the account it was sent with; change the account and it reads fixed. The contact refusals
+  (archived, gone), Xero busy, an expired connection, a reconciled or paid transaction and no
+  permission carry no cause and are re-checked as before. Before, such a line read fixed at once
+  (its contact and account looked fine), so a partly published report showed only "Publishing to
+  Xero failed. Please try again." instead of the partial message with its reasons.
 - **A company-wide reason** re-checks its `deps`: an account role mapped to an ACTIVE `account_info`
   row, or a contact role mapped to an active contact. A legacy reason infers its deps from its
   wording (cash sale, discrepancy, deposit, withdrawal/director). Anything else stays unresolved.

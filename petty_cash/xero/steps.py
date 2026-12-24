@@ -36,8 +36,11 @@ from petty_cash.xero.contacts import (
 )
 from petty_cash.xero.errors import (
     RECEIPT_NOT_IN_XERO,
+    XERO_AUTH_EXPIRED,
     XERO_BUSY,
     XERO_CURRENCY,
+    XERO_HAS_PAYMENT,
+    XERO_RECONCILED,
     PublishFailureReason,
     currency_refusal,
     translate_xero_error,
@@ -53,6 +56,11 @@ DEPS_DEPOSIT = [["account", "pettycash"], ["account", "bank"]]
 DEPS_WITHDRAWAL_PERSONAL = [["contact", "director_contact"], ["account", "director"], ["account", "pettycash"]]
 DEPS_WITHDRAWAL_COMPANY = [["account", "cash_addition_bank"], ["account", "pettycash"]]
 SYSTEM_ACCOUNT_CODES = {"497"}
+#: Xero refusals the reasons' re-check already reads right from Minty's copies or a fresh try (the
+#: supplier's status, a busy Xero, a sign-in): any other refusal is marked ``refused`` and stays open
+#: while the line keeps the account sent (2026-12-24: 498 refused, read ACTIVE in the copy).
+_RECHECKED_REFUSALS = {"contact is archived in Xero", "contact no longer exists in Xero", XERO_BUSY,
+                       XERO_AUTH_EXPIRED, XERO_RECONCILED, XERO_HAS_PAYMENT, "no permission to post this in Xero"}
 #: Expenses go in batches of five with a short pause between, as Flask sends them.
 EXPENSE_BATCH = 5
 BATCH_PAUSE = 0.5
@@ -109,7 +117,8 @@ def _module_error(run: Run, label: str, reason: str, meta: dict | None = None) -
         reason = run.currency_sentence
     run.pfr.add_module_error(label, reason, scope=meta.get("scope"), expense_id=meta.get("expense_id"),
                              deps=meta.get("deps"), failed_contact_id=meta.get("failed_contact_id"),
-                             module=meta.get("module"))
+                             module=meta.get("module"), cause=meta.get("cause"),
+                             sent_account_code=meta.get("sent_account_code"))
 
 
 def _existing_id(entry, expected_type: str) -> str | None:
@@ -173,7 +182,8 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
     if response.status_code != 200:
         logger.error("Publish: Xero refused a bank transaction (%s): %s %s", label, response.status_code,
                      (response.text or "")[:500])
-        _module_error(run, label, translate_xero_error(response.status_code, response.text, subject=subject), meta)
+        why = translate_xero_error(response.status_code, response.text, subject=subject)
+        _module_error(run, label, why, meta if why in _RECHECKED_REFUSALS else {**meta, "cause": "refused"})
         return False
     created = client.parse_id(response.text, "BankTransactions", "BankTransactionID")
     return created or True
@@ -192,7 +202,7 @@ def _receipt_in_xero(run: Run, line: ReportExpense, transaction_id, label: str, 
         attached = False
     if attached is False:
         logger.warning("Publish: transaction %s made, its receipt not in Xero; the line fails", transaction_id)
-        _module_error(run, label, RECEIPT_NOT_IN_XERO, meta)
+        _module_error(run, label, RECEIPT_NOT_IN_XERO, {**meta, "cause": "receipt"})
         return False
     return True
 
@@ -422,6 +432,7 @@ def expenses(run: Run, report: Report, existing: dict, only_ids=None) -> tuple[i
                 _module_error(run, label, NO_XERO_CODE.format(name=line.account.name) if line.account
                               else NO_ACCOUNT, meta)
                 continue
+            meta["sent_account_code"] = code
             try:
                 made = bank_transaction(
                     run, report.transaction_date, kind="SPEND", purpose="expense", contact_id=xero_contact,

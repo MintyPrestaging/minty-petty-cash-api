@@ -199,3 +199,19 @@ def test_an_unchanged_heic_on_xero_is_left_alone(monkeypatch, files_api):
     _publish(monkeypatch, "expenses/r/23_NOV_2026_MEALS_12.heic", HEIC)
 
     assert files_api.uploaded == []
+
+
+def test_the_receipt_route_reads_through_storage_each_time(client, shop, lists, s3, monkeypatch):
+    """The route looks ``storage.read_receipt`` up when it runs (2026-12-24): it bound the function at
+    import, so when the routes were first loaded during a test that patched it (test_publish.py's
+    ``xero`` fixture), every later receipt read answered that test's bytes."""
+    import petty_cash.routes.expenses  # noqa: F401 - the routes loaded before the patch, as in a full run
+    from petty_cash.files import storage
+
+    line, attachment = _stored_heic(shop, s3)
+    monkeypatch.setattr(storage, "read_receipt", lambda key, limit: b"%PDF-1.7 read now")
+
+    resp = client.get(url(shop.entity.id, f"/expense-lines/{line.id}/receipts/{attachment.id}"),
+                      headers=headers(shop.owner.id))
+
+    assert resp.content == b"%PDF-1.7 read now"

@@ -307,3 +307,44 @@ def test_items_without_text_are_skipped_and_bad_json_is_one_reason(shop, xero):
     assert _reasons(shop, report) == []
     _history(report, "Plain words, not JSON")
     assert _reasons(shop, report) == [{"text": "Plain words, not JSON", "resolved": False}]
+
+
+# ---- what Minty's copies can't tell (2026-12-24) ---------------------------------------------------
+# TESTING's 15-line report: Xero refused a line on 498 Unrealised Currency Gains ("account is no longer
+# active"), but Minty's copy holds 498 ACTIVE, so the reason read "resolved", the report had no open
+# reason and the page said only "Publishing to Xero failed. Please try again." A line Xero refused stays
+# open while it keeps the account that was sent; a receipt that didn't reach Xero stays open.
+
+
+def test_a_line_xero_refused_stays_open_while_it_keeps_the_account_sent(shop, xero):
+    contact, sent, other = _contact(shop, "con-1"), _account(shop, "498"), _account(shop, "400")
+    xero.statuses["con-1"] = "ACTIVE"
+    report = make_report(shop.entity, D3, created_by=shop.owner.id, publishing_status="failed")
+    line = _line(report, "FX", contact=contact, account=sent)
+    _history(report, [{"text": "Expense 'FX' - account is no longer active in Xero", "scope": "expense",
+                       "expense_id": str(line.id), "cause": "refused", "sent_account_code": "498"}])
+    assert _reasons(shop, report)[0]["resolved"] is False
+
+    ReportExpense.objects.filter(id=line.id).update(account_id=other.id)
+    assert _reasons(shop, report)[0]["resolved"] is True
+
+
+def test_a_receipt_that_did_not_reach_xero_stays_open(shop, xero):
+    contact, account = _contact(shop, "con-1"), _account(shop, "400")
+    xero.statuses["con-1"] = "ACTIVE"
+    report = make_report(shop.entity, D3, created_by=shop.owner.id, publishing_status="failed")
+    line = _line(report, "Coffee", contact=contact, account=account)
+    _history(report, [{"text": "Expense 'Coffee' - the receipt didn't reach Xero, publish again to send it",
+                       "scope": "expense", "expense_id": str(line.id), "cause": "receipt",
+                       "sent_account_code": "400"}])
+    assert _reasons(shop, report)[0]["resolved"] is False
+
+
+def test_a_refused_line_still_needs_its_supplier_active(shop, xero):
+    contact, sent, other = _contact(shop, "con-1"), _account(shop, "498"), _account(shop, "400")
+    xero.statuses["con-1"] = "ARCHIVED"
+    report = make_report(shop.entity, D3, created_by=shop.owner.id, publishing_status="failed")
+    line = _line(report, "FX", contact=contact, account=other)
+    _history(report, [{"text": "Expense 'FX' - x", "expense_id": str(line.id), "cause": "refused",
+                       "sent_account_code": sent.xero_code}])
+    assert _reasons(shop, report)[0]["resolved"] is False

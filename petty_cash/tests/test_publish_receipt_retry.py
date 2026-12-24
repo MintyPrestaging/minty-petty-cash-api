@@ -132,3 +132,28 @@ def test_a_line_with_no_receipt_publishes_as_before(mapped, xero, bucket):
 
     assert report.publishing_status == "completed"
     assert bucket["reads"] == [] and _uploads(xero) == 0
+
+
+# ---- what the failure records (2026-12-24): the page can tell a reason that is still open --------
+
+
+def test_a_receipt_failure_records_its_cause_and_the_account_sent(mapped, xero, bucket):
+    report, first, second = _full_day(mapped)
+    bucket["answers"]["r/coffee.png"] = [CLOSED, CLOSED, CLOSED]
+
+    report = _run(mapped, report)
+
+    [item] = _failed_items(report)
+    assert (item["cause"], item["sent_account_code"]) == ("receipt", "429")
+
+
+def test_a_line_xero_refuses_records_its_cause_and_the_account_sent(mapped, xero, bucket):
+    report, first, second = _full_day(mapped)
+    refusal = {"Elements": [{"ValidationErrors": [{"Message": "Account code '429' is not a valid code."}]}]}
+    xero.answers[("POST", "BankTransactions")] = [_Response(400, refusal)]
+
+    report = _run(mapped, report)
+
+    items = [i for i in _failed_items(report) if i.get("expense_id")]
+    assert [(i["cause"], i["sent_account_code"]) for i in items] == [("refused", "429")]
+    assert items[0]["text"].endswith("account is no longer active in Xero")

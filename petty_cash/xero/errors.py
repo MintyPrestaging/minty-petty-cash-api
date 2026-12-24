@@ -355,13 +355,15 @@ class PublishFailureReason:
 
     def add_module_error(
         self, module_label: str, reason: str, *, scope=None, expense_id=None,
-        deps=None, failed_contact_id=None, module=None
+        deps=None, failed_contact_id=None, module=None, cause=None, sent_account_code=None
     ) -> None:
         """Record a module-level failure (e.g. Xero API 4xx).
 
         ``scope``/``expense_id``/``deps``/``failed_contact_id``/``module`` let
         the report-history page re-check resolution and selectively re-publish
-        later.  ``module`` is the stable orchestrator key (e.g. ``invoices``);
+        later.  ``cause`` (``refused``: Xero refused the entry; ``receipt``: its receipt
+        didn't reach Xero) and ``sent_account_code`` tell the re-check what Minty's copies
+        can't (2026-12-24).  ``module`` is the stable orchestrator key (e.g. ``invoices``);
         ``module_label`` is the human prefix (e.g. ``Cash sales``).  Last writer
         wins per ``module_label``.
         """
@@ -376,6 +378,10 @@ class PublishFailureReason:
             "failed_contact_id": failed_contact_id,
             "module": module,
         }
+        if cause:
+            item["cause"] = cause
+        if sent_account_code:
+            item["sent_account_code"] = sent_account_code
         if module_label in self._module_index:
             idx = self._module_index[module_label]
             self._seen_text.discard(self._items[idx]["text"])
@@ -453,6 +459,8 @@ class PublishFailureReason:
                             "deps": el.get("deps") or [],
                             "failed_contact_id": el.get("failed_contact_id"),
                             "module": el.get("module"),
+                            "cause": el.get("cause"),
+                            "sent_account_code": el.get("sent_account_code"),
                         }
                     )
             else:

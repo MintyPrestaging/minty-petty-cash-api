@@ -708,7 +708,7 @@ def test_a_refused_line_fails_the_publish_with_its_reason_and_the_rest_is_record
     # the line's account as the chart names it now (the user's rule, 2026-11-24), not its saved item
     assert items == [{"text": "Expense 'Account 429' — contact is archived in Xero", "scope": "expense",
                       "expense_id": str(second.id), "deps": [], "failed_contact_id": "con-sup",
-                      "module": "expenses"}]
+                      "module": "expenses", "sent_account_code": "429"}]
     assert set(publish_record.load_record(report.id)["objects"]["expenses"]) == {str(first.id)}
     # A job_error row with counts only: the reason names a contact and stays in the history.
     assert not PG or _job_errors() == [{"service": "petty-cash-api", "job_name": "xero_publish_report",

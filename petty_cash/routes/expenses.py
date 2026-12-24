@@ -55,7 +55,8 @@ from ninja import Router
 from core.exceptions import Refused
 from core.policy import Permission, can_delete_report, can_view_report, has_permission
 from petty_cash.days import parse_day, today
-from petty_cash.files.storage import read_receipt, sniff_mime
+from petty_cash.files import storage
+from petty_cash.files.storage import sniff_mime
 from petty_cash.money import MAX_AMOUNT, cents, out
 from petty_cash.routes._input import (
     BAD_DATE,
@@ -410,7 +411,7 @@ def expense_receipt(request, line_id: str, attachment_id: str):
     attachment = Attachment.objects.filter(id=attachment_id).first()
     if attachment is None or not attachment.file_path:
         raise Refused(NO_FILE, 404)
-    body = read_receipt(attachment.file_path, settings.MAX_RECEIPT_BYTES)
+    body = storage.read_receipt(attachment.file_path, settings.MAX_RECEIPT_BYTES)
     if len(body) > settings.MAX_RECEIPT_BYTES:
         raise Refused("That file is too big to show here.", 413)
     mime = sniff_mime(body[:16]) or attachment.mime_type or "application/octet-stream"

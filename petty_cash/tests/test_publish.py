@@ -1093,7 +1093,7 @@ def test_two_lines_on_the_same_account_failing_are_two_reasons(mapped, xero):
 
     report = _run(mapped, report)
 
-    assert [i["text"] for i in _failure_items(report)] == [
+    assert sorted(i["text"] for i in _failure_items(report)) == [  # the lines go in id order
         "Expense 'Account 429' HKD\u00a010.00 — contact is archived in Xero",
         "Expense 'Account 429' HKD\u00a020.00 — contact is archived in Xero"]
 

@@ -41,7 +41,7 @@ from petty_cash.services import publish as pub
 from petty_cash.tests.conftest import headers, make_entity, make_report, make_user, url
 from petty_cash.tests.test_close import D3
 from petty_cash.xero import publish_record, receipts, steps
-from petty_cash.xero.errors import XERO_NOT_CHANGEABLE
+from petty_cash.xero.errors import XERO_DELETED, XERO_NOT_CHANGEABLE, XERO_RECONCILED
 
 pytestmark = pytest.mark.django_db
 ORG = "org-1"
@@ -72,6 +72,56 @@ class FakeXero:
         self.attached: dict[str, list[dict]] = {}  # transaction id -> its files
         self.found: list[dict] = []  # Xero's answer to a contact name search
         self.n = 0
+        #: What Xero holds, as a GET answers it: bank transactions and transfers by id. A reconciled
+        #: or deleted transaction refuses an update as Xero does ("not of valid status").
+        self.held: dict[str, dict] = {}
+
+    def reconcile(self, xero_id):
+        entry = self.held[xero_id]
+        entry["IsReconciled" if "BankTransactionID" in entry else "FromIsReconciled"] = True
+
+    def delete_in_xero(self, xero_id):
+        self.held[xero_id]["Status"] = "DELETED"
+
+    def _hold_transaction(self, xero_id, sent):
+        self.held[xero_id] = {
+            "BankTransactionID": xero_id, "Type": sent["type"], "Status": "AUTHORISED", "IsReconciled": False,
+            "DateString": f"{sent['Date']}T00:00:00", "BankAccount": {"AccountID": sent["bankAccount"]["accountID"]},
+            "Contact": {"ContactID": (sent.get("contact") or {}).get("contactID")},
+            "CurrencyCode": sent.get("currencyCode"),
+            "LineItems": [{"Description": li.get("description"), "UnitAmount": li["unitAmount"],
+                           "Quantity": li.get("quantity", 1), "AccountCode": li.get("accountCode")}
+                          for li in sent["lineItems"]],
+        }
+
+    def _held(self, method, path, body):
+        """Xero's answer from what it holds, or None when it holds nothing at that path."""
+        collection, _, xero_id = path.partition("/")
+        entry = self.held.get(xero_id)
+        if entry is None:
+            return None
+        gone = entry.get("Status") == "DELETED"
+        if collection == "BankTransfers":
+            if gone:
+                return _Response(404, {})
+            if method == "GET":
+                return _Response(200, {"BankTransfers": [entry]})
+            if body == {"Status": "DELETED"}:
+                if entry.get("FromIsReconciled") or entry.get("ToIsReconciled"):
+                    return _Response(400, {"Message": "Bank transfer is reconciled and cannot be deleted"})
+                entry["Status"] = "DELETED"
+                return _Response(200, {})
+            return None
+        if method == "GET":
+            return _Response(200, {"BankTransactions": [entry]})
+        if gone or entry["IsReconciled"]:
+            return _Response(400, NOT_MODIFIABLE)
+        sent = body["bankTransactions"][0]
+        if sent.get("status") == "DELETED":
+            entry["Status"] = "DELETED"
+        else:
+            self._hold_transaction(xero_id, sent)
+        return _Response(200, {"BankTransactions": [{"BankTransactionID": xero_id}]})
 
     def _path(self, url):
         for base in ("https://api.xero.com/api.xro/2.0/", "https://api.xero.com/files.xro/1.0/",
@@ -114,13 +164,29 @@ class FakeXero:
             return _Response(200, {"Contacts": self.found})
         if method == "GET" and path.startswith("Contacts/"):
             return _Response(200, {"Contacts": [{"ContactID": path.split("/", 1)[1], "ContactStatus": "ACTIVE"}]})
+        if path.startswith(("BankTransactions/", "BankTransfers/")):
+            held = self._held(method, path, body)
+            if held is not None:
+                return held
+        if path == "BankTransactions" and method == "POST":
+            xero_id = self._id("btx")
+            self._hold_transaction(xero_id, body["bankTransactions"][0])
+            return _Response(200, {"BankTransactions": [{"BankTransactionID": xero_id}]})
         if path.startswith("BankTransactions"):
             return _Response(200, {"BankTransactions": [{"BankTransactionID": path.split("/", 1)[1] if "/" in path
                                                          else self._id("btx")}]})
         if path.startswith("BankTransfers/"):
             return _Response(200, {})
         if path == "BankTransfers":
-            return _Response(200, {"BankTransfers": [{"BankTransferID": self._id("btr")}]})
+            xero_id = self._id("btr")
+            sent = body["BankTransfers"][0]
+            self.held[xero_id] = {
+                "BankTransferID": xero_id, "Amount": sent["Amount"], "DateString": f"{sent['Date']}T00:00:00",
+                "FromBankAccount": {"AccountID": sent["FromBankAccount"]["AccountID"]},
+                "ToBankAccount": {"AccountID": sent["ToBankAccount"]["AccountID"]},
+                "FromIsReconciled": False, "ToIsReconciled": False,
+            }
+            return _Response(200, {"BankTransfers": [{"BankTransferID": xero_id}]})
         if path.startswith("Invoices"):
             return _Response(200, {"Invoices": [{"InvoiceID": path.split("/", 1)[1] if "/" in path
                                                  else self._id("inv")}]})
@@ -263,8 +329,8 @@ def _no_storm():
     ui_events.storm.reset()
 
 
-def _run(shop, report, prior=None):
-    pub.run_publish(shop.entity.id, report.id, shop.owner.id, prior)
+def _run(shop, report, prior=None, republish_all=False):
+    pub.run_publish(shop.entity.id, report.id, shop.owner.id, prior, republish_all=republish_all)
     report.refresh_from_db()
     return report
 
@@ -282,7 +348,7 @@ def test_the_start_locks_the_report_and_starts_the_worker(client, mapped, xero, 
                            "restored_contacts": []}
     assert Report.objects.get(id=report.id).publishing_status == "publishing"
     assert [tuple(str(a) for a in args) for args in threads] == [
-        (str(mapped.entity.id), str(report.id), str(mapped.owner.id), "unpublished")]
+        (str(mapped.entity.id), str(report.id), str(mapped.owner.id), "unpublished", "False")]
     assert ("GET", "Organisation", None) in xero.calls  # the currencies are compared first
 
 
@@ -318,6 +384,28 @@ def test_a_failed_publish_starts_again_knowing_it_failed(client, mapped, xero, t
     Report.objects.filter(id=report.id).update(publishing_status="failed")
     assert _publish(client, mapped, report.id).status_code == 202
     assert threads[0][3] == "failed"
+
+
+def test_republish_all_is_asked_for_in_the_body(client, mapped, xero, threads):
+    report, *_ = _full_day(mapped)
+    Report.objects.filter(id=report.id).update(publishing_status="failed")
+
+    resp = client.post(url(mapped.entity.id, f"/reports/{report.id}/publish"), data=json.dumps({"all": True}),
+                       content_type="application/json", headers=headers(mapped.owner.id))
+
+    assert resp.status_code == 202
+    assert threads[0][3:] == ("failed", True)
+
+
+@pytest.mark.parametrize("body", [{"all": "yes"}, {"everything": True}, [True], "all"])
+def test_a_publish_body_other_than_all_is_refused(client, mapped, xero, threads, body):
+    report, *_ = _full_day(mapped)
+
+    resp = client.post(url(mapped.entity.id, f"/reports/{report.id}/publish"), data=json.dumps(body),
+                       content_type="application/json", headers=headers(mapped.owner.id))
+
+    assert resp.status_code == 422 and threads == []
+    assert Report.objects.get(id=report.id).publishing_status != "publishing"
 
 
 def test_a_report_already_publishing_is_refused(client, mapped, xero, threads):
@@ -638,7 +726,7 @@ def test_no_currency_fails_the_transfers_with_a_reason_never_a_silent_hkd(mapped
     report = _run(mapped, _report(mapped, bank_deposit=150))
     assert report.publishing_status == "failed" and xero.sent("POST", "BankTransfers") == []
     failure = ReportHistory.objects.get(report_id=report.id, action="publish_failed")
-    assert [i["text"] for i in json.loads(failure.new_value)] == ["Deposit — the entity's currency is not chosen"]
+    assert [i["text"] for i in json.loads(failure.new_value)] == ["Deposit 150.00 — the entity's currency is not chosen"]
 
 
 def test_no_currency_sends_no_expense_or_sales_either(mapped, xero):
@@ -670,7 +758,7 @@ def test_a_currency_refusal_when_xero_uses_the_entitys_currency_names_the_bank_a
     xero.answers[("POST", "BankTransfers")] = _currency_refusal()
     report = _run(mapped, _report(mapped, bank_deposit=150))
     assert report.publishing_status == "failed"
-    assert _failure_texts(report) == [f"Deposit — {XERO_ACCOUNT_CURRENCY.format(currency='HKD')}"]
+    assert _failure_texts(report) == [f"Deposit HKD\u00a0150.00 — {XERO_ACCOUNT_CURRENCY.format(currency='HKD')}"]
 
 
 @pytest.mark.parametrize("organisation", [
@@ -685,7 +773,7 @@ def test_a_currency_refusal_keeps_change_the_entitys_currency_unless_xero_matche
     xero.answers[("POST", "BankTransfers")] = _currency_refusal("Organisation is not subscribed to currency HKD")
     xero.answers[("GET", "Organisation")] = organisation
     report = _run(mapped, _report(mapped, bank_deposit=150))
-    assert _failure_texts(report) == [f"Deposit — {XERO_CURRENCY}"]
+    assert _failure_texts(report) == [f"Deposit HKD\u00a0150.00 — {XERO_CURRENCY}"]
 
 
 def test_a_clean_run_never_reads_the_organisations_currency(mapped, xero):
@@ -727,7 +815,7 @@ def test_a_refused_line_fails_the_publish_with_its_reason_and_the_rest_is_record
     assert (report.publishing_status, report.xero_integrated) == ("failed", False)
     items = json.loads(ReportHistory.objects.get(report_id=report.id, action="publish_failed").new_value)
     # the line's account as the chart names it now (the user's rule, 2026-11-24), not its saved item
-    assert items == [{"text": "Expense 'Account 429' — contact is archived in Xero", "scope": "expense",
+    assert items == [{"text": "Expense 'Account 429' HKD\u00a020.00 — contact is archived in Xero", "scope": "expense",
                       "expense_id": str(second.id), "deps": [], "failed_contact_id": "con-sup",
                       "module": "expenses", "sent_account_code": "429"}]
     assert set(publish_record.load_record(report.id)["objects"]["expenses"]) == {str(first.id)}
@@ -811,9 +899,28 @@ def test_a_republish_updates_what_this_report_made_instead_of_duplicating(mapped
     paths = [p for m, p, _ in xero.calls if m in ("POST", "PUT") and not p.startswith(("Files", "Contacts"))]
     assert f"BankTransactions/{before['expenses'][str(first.id)]['id']}" in paths
     assert f"Invoices/{before['invoices']['id']}" in paths and ("PUT", "Invoices") not in [(m, p) for m, p, _ in xero.calls]
-    # A transfer can't be edited: the recorded one is deleted, then made again.
-    assert f"BankTransfers/{before['deposit']['id']}" in paths
-    assert xero.sent("POST", f"BankTransfers/{before['deposit']['id']}") == [{"Status": "DELETED"}]
+    # A transfer Xero holds as it is (2026-12-24) is left alone: read, never deleted and made again.
+    assert ("GET", f"BankTransfers/{before['deposit']['id']}") in [(m, p) for m, p, _ in xero.calls]
+    assert xero.sent("POST", "BankTransfers") == []
+    assert publish_record.load_record(report.id)["objects"]["deposit"]["id"] == before["deposit"]["id"]
+
+
+def test_a_changed_transfer_is_deleted_then_made_again(mapped, xero):
+    """Xero has no update for a transfer: a changed one is deleted, and forgotten only once Xero
+    deleted it, then made again."""
+    report, *_ = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["deposit"]["id"]
+    Report.objects.filter(id=report.id).update(bank_deposit=140)
+    xero.calls.clear()
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "completed"
+    assert xero.sent("POST", f"BankTransfers/{old}") == [{"Status": "DELETED"}]
+    assert [b["BankTransfers"][0]["Amount"] for b in xero.sent("POST", "BankTransfers") if "BankTransfers" in b] == [
+        140.0]
+    assert publish_record.load_record(report.id)["objects"]["deposit"]["id"] != old
 
 
 NOT_MODIFIABLE = {"Elements": [{"ValidationErrors": [
@@ -821,27 +928,86 @@ NOT_MODIFIABLE = {"Elements": [{"ValidationErrors": [
     "Message": "A validation exception occurred"}
 
 
-@pytest.mark.parametrize("gone", [
-    _Response(200, {"BankTransactions": [{"BankTransactionID": "x", "Status": "DELETED"}]}),
-    _Response(200, {"BankTransactions": [{"BankTransactionID": "x", "Status": "VOIDED"}]}),
-    _Response(404, {}),
-])
-def test_a_transaction_deleted_or_voided_in_xero_is_made_again(mapped, xero, gone):
-    """Dine at Venus 2, 2026-12-23: the bookkeeper deleted the expenses' bank transactions in Xero,
-    so every republish got Xero's 'not of valid status for modification' for good. Now the publish
-    asks Xero for the transaction, and one deleted, voided or gone is made again (and recorded)."""
+def _failure_items(report):
+    return json.loads(ReportHistory.objects.filter(
+        report_id=report.id, action="publish_failed").latest("created_at").new_value)
+
+
+def _created_transactions(xero):
+    return [b for b in xero.sent("POST", "BankTransactions") if "bankTransactionID" not in b["bankTransactions"][0]]
+
+
+def _created_transfers(xero):
+    return [b for m, p, b in xero.calls if m == "POST" and p == "BankTransfers"]
+
+
+def test_a_reconciled_transaction_minty_has_not_changed_counts_as_published(mapped, xero):
+    """Dine at Venus 2, 2026-12-23: only a cash count was added, yet the 3 reconciled expenses failed
+    every republish. Xero's copy matches what Minty would send, so it is in Xero already (the user,
+    2026-12-24)."""
     report, first, second = _full_day(mapped)
     _run(mapped, report)
-    old = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
-    xero.answers[("POST", f"BankTransactions/{old}")] = [_Response(400, NOT_MODIFIABLE)]
-    xero.answers[("GET", f"BankTransactions/{old}")] = gone
+    objects = publish_record.load_record(report.id)["objects"]
+    old = objects["expenses"][str(first.id)]["id"]
+    xero.reconcile(old)
+    xero.reconcile(objects["deposit"]["id"])
     xero.calls.clear()
 
     report = _run(mapped, report)
 
     assert report.publishing_status == "completed"
-    made = [b for b in xero.sent("POST", "BankTransactions") if "bankTransactionID" not in b["bankTransactions"][0]]
-    assert len(made) == 1
+    assert publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"] == old
+    assert _created_transactions(xero) == [] and _created_transfers(xero) == []
+
+
+def test_a_reconciled_transaction_minty_changed_fails_saying_unreconcile_it(mapped, xero):
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
+    xero.reconcile(old)
+    ReportExpense.objects.filter(id=first.id).update(amount=12)
+    xero.calls.clear()
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "failed"
+    (item,) = _failure_items(report)
+    assert item["text"] == f"Expense 'Account 429' HKD\u00a012.00 — {XERO_RECONCILED}"
+    assert (item["expense_id"], item["cause"]) == (str(first.id), "reconciled")
+    assert publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"] == old
+    assert _created_transactions(xero) == []
+
+
+@pytest.mark.parametrize("gone", ["deleted", "voided", "404"])
+def test_a_transaction_deleted_in_xero_asks_first_and_republish_all_makes_it_again(mapped, xero, gone):
+    """A transaction deleted (or voided, or gone) in Xero is not made again behind the person's back
+    (the user, 2026-12-24; 376f3c2 made it again on any republish): the line fails "deleted in Xero"
+    and the record keeps its id; Republish all makes it again, with its receipt, once."""
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
+    if gone == "404":
+        xero.answers[("GET", f"BankTransactions/{old}")] = _Response(404, {})
+    xero.delete_in_xero(old)
+    if gone == "voided":
+        xero.held[old]["Status"] = "VOIDED"
+        xero.answers[("POST", f"BankTransactions/{old}")] = _Response(400, NOT_MODIFIABLE)
+    xero.calls.clear()
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "failed"
+    (item,) = _failure_items(report)
+    assert item["text"] == f"Expense 'Account 429' HKD\u00a010.00 — {XERO_DELETED}"
+    assert item["cause"] == "deleted"
+    assert _created_transactions(xero) == []
+    assert publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"] == old
+
+    for _ in range(2):  # Republish all, pressed twice: one new transaction, never two
+        report = _run(mapped, report, prior="failed", republish_all=True)
+
+    assert report.publishing_status == "completed"
+    assert len(_created_transactions(xero)) == 1
     new = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
     assert new != old
     assert any(p.startswith("Files") for m, p, _ in xero.calls if m == "POST")  # its receipt goes too
@@ -851,18 +1017,98 @@ def test_a_transaction_xero_still_has_but_will_not_change_says_so_in_mintys_word
     report, first, second = _full_day(mapped)
     _run(mapped, report)
     old = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
+    ReportExpense.objects.filter(id=first.id).update(amount=12)
     xero.answers[("POST", f"BankTransactions/{old}")] = [_Response(400, NOT_MODIFIABLE)]
-    xero.answers[("GET", f"BankTransactions/{old}")] = _Response(
-        200, {"BankTransactions": [{"BankTransactionID": old, "Status": "AUTHORISED"}]})
 
     report = _run(mapped, report)
 
     assert report.publishing_status == "failed"
-    texts = [i["text"] for i in json.loads(ReportHistory.objects.filter(
-        report_id=report.id, action="publish_failed").latest("created_at").new_value)]
+    texts = [i["text"] for i in _failure_items(report)]
     assert len(texts) == 1 and "not of valid status" not in texts[0]
     assert texts[0].endswith(XERO_NOT_CHANGEABLE)
     assert publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"] == old
+
+
+def test_a_reconciled_transfer_minty_changed_is_kept_and_never_duplicated(mapped, xero):
+    """Before 2026-12-24 the recorded transfer was forgotten even when Xero refused to delete it
+    (reconciled), so the next republish made a second one."""
+    report, *_ = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["deposit"]["id"]
+    xero.reconcile(old)
+    Report.objects.filter(id=report.id).update(bank_deposit=140)
+    xero.calls.clear()
+
+    for republish_all in (False, True, True):
+        report = _run(mapped, report, prior="failed", republish_all=republish_all)
+        assert report.publishing_status == "failed"
+        items = [i for i in _failure_items(report) if i.get("module") == "deposit"]
+        assert [i["text"] for i in items] == [f"Deposit HKD\u00a0140.00 — {XERO_RECONCILED}"]
+        assert publish_record.load_record(report.id)["objects"]["deposit"]["id"] == old
+
+    assert xero.sent("POST", f"BankTransfers/{old}") == []  # never asked to delete a reconciled one
+    assert _created_transfers(xero) == []  # never a second
+
+
+def test_a_transfer_deleted_in_xero_asks_first_and_republish_all_makes_it_once(mapped, xero):
+    report, *_ = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["deposit"]["id"]
+    xero.delete_in_xero(old)
+    xero.calls.clear()
+
+    report = _run(mapped, report)
+    assert report.publishing_status == "failed"
+    assert [i["text"] for i in _failure_items(report)] == [f"Deposit HKD\u00a0150.00 — {XERO_DELETED}"]
+    assert _created_transfers(xero) == []
+
+    for _ in range(2):
+        report = _run(mapped, report, prior="failed", republish_all=True)
+
+    assert report.publishing_status == "completed"
+    assert len(_created_transfers(xero)) == 1
+    assert publish_record.load_record(report.id)["objects"]["deposit"]["id"] != old
+
+
+def test_xero_not_answering_a_transfer_read_keeps_the_record(mapped, xero):
+    report, *_ = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["deposit"]["id"]
+    xero.answers[("GET", f"BankTransfers/{old}")] = requests.ConnectionError("down")
+    xero.calls.clear()
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "failed"
+    assert [i["text"] for i in _failure_items(report)] == ["Deposit HKD\u00a0150.00 — could not reach Xero, please try again"]
+    assert publish_record.load_record(report.id)["objects"]["deposit"]["id"] == old
+    assert _created_transfers(xero) == []
+
+
+def test_two_lines_on_the_same_account_failing_are_two_reasons(mapped, xero):
+    report = _report(mapped, expense_total=30)
+    _line(mapped, report, "Coffee", 10)
+    _line(mapped, report, "Tea", 20)
+    xero.answers[("POST", "BankTransactions")] = _Response(400, {"Message": "The contact is archived"})
+
+    report = _run(mapped, report)
+
+    assert [i["text"] for i in _failure_items(report)] == [
+        "Expense 'Account 429' HKD\u00a010.00 — contact is archived in Xero",
+        "Expense 'Account 429' HKD\u00a020.00 — contact is archived in Xero"]
+
+
+def test_republish_all_sends_everything_not_only_what_failed(mapped, xero):
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    ReportHistory.objects.create(report_id=report.id, action="publish_failed", new_value=json.dumps(
+        [{"text": "Expense 'Taxi' — x", "scope": "expense", "expense_id": str(second.id), "module": "expenses"}]))
+    xero.calls.clear()
+
+    _run(mapped, report, prior="failed", republish_all=True)
+
+    assert len(xero.sent("POST", "BankTransactions/")) == 3  # both lines and the discrepancy
+    assert xero.sent("POST", "Invoices/") != []
 
 
 def test_a_record_from_another_xero_organisation_is_ignored(mapped, xero):
@@ -1402,7 +1648,7 @@ def test_an_unlinked_contact_whose_name_xero_has_only_archived_fails_that_entry_
     assert report.publishing_status == "failed"
     assert xero.sent("POST", "Contacts") == [] and xero.sent("POST", "BankTransactions") == []
     items = json.loads(ReportHistory.objects.get(report_id=report.id, action="publish_failed").new_value)
-    assert [i["text"] for i in items] == [f"Expense 'Account 429' — {ARCHIVED_SENTENCE.format(name='Kee Wah')}"]
+    assert [i["text"] for i in items] == [f"Expense 'Account 429' HKD\u00a010.00 — {ARCHIVED_SENTENCE.format(name='Kee Wah')}"]
     assert XeroContactSync.objects.get(entity_id=mapped.entity.id, name="Kee Wah").xero_contact_id is None
 
 
@@ -1443,7 +1689,7 @@ def test_a_line_whose_account_has_no_xero_code_is_refused_never_sent_as_200(mapp
     assert [li["accountCode"] for li in sent] == ["429"], "never a silent 200"
     items = json.loads(ReportHistory.objects.get(report_id=report.id, action="publish_failed").new_value)
     assert [(i["text"], i["expense_id"]) for i in items] == [
-        ("Expense 'Taxi Fares' — " + steps.NO_XERO_CODE.format(name="Taxi Fares"), str(bad.id))]
+        ("Expense 'Taxi Fares' HKD\u00a020.00 — " + steps.NO_XERO_CODE.format(name="Taxi Fares"), str(bad.id))]
     assert set(publish_record.load_record(report.id)["objects"]["expenses"]) == {str(good.id)}
 
 

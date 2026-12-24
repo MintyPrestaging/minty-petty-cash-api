@@ -295,8 +295,14 @@ def publish(request, report_id: str):
     report = _report(request, report_id)
     if not has_permission(request.auth_user, Permission.REPORT_PUBLISH, request.company.id):
         raise Refused("You don't have permission to publish reports for this entity.", 403)
+    body = json_body(request)
+    # nothing, or {"all": true} - the pop-up's Republish all (2026-12-24)
+    if body not in (None, {}) and not (isinstance(body, dict) and set(body) == {"all"}
+                                       and isinstance(body["all"], bool)):
+        raise Refused("Send nothing, or {\"all\": true} to republish everything.", 422)
     try:
-        answer = start_publish(request.company.id, report, request.auth_user)
+        answer = start_publish(request.company.id, report, request.auth_user,
+                               republish_all=bool(body and body["all"]))
     except PublishRefused as refused:
         body = {"error": refused.message, **refused.extra}
         if refused.reconnect:

@@ -348,3 +348,32 @@ def test_a_refused_line_still_needs_its_supplier_active(shop, xero):
     _history(report, [{"text": "Expense 'FX' - x", "expense_id": str(line.id), "cause": "refused",
                        "sent_account_code": sent.xero_code}])
     assert _reasons(shop, report)[0]["resolved"] is False
+
+
+@pytest.mark.parametrize("cause", ["deleted", "reconciled"])
+def test_a_line_deleted_or_reconciled_in_xero_stays_open(shop, xero, cause):
+    """Minty's copies read fine (an active supplier, a known account), but only a publish can tell
+    the entry is back in Xero (2026-12-24): before, a reconciled line read resolved and the pop-up
+    lost it."""
+    contact, account = _contact(shop, "con-1"), _account(shop, "400")
+    xero.statuses["con-1"] = "ACTIVE"
+    report = make_report(shop.entity, D3, created_by=shop.owner.id, publishing_status="failed")
+    line = _line(report, "Coffee", contact=contact, account=account)
+    _history(report, [{"text": "Expense 'Coffee' - x", "scope": "expense", "expense_id": str(line.id),
+                       "cause": cause}])
+    assert _reasons(shop, report)[0]["resolved"] is False
+
+
+@pytest.mark.parametrize("cause", ["deleted", "reconciled"])
+def test_a_transfer_deleted_or_reconciled_in_xero_stays_open(shop, xero, cause):
+    report = make_report(shop.entity, D3, created_by=shop.owner.id, publishing_status="failed")
+    _history(report, [{"text": "Deposit - x", "scope": "entity", "module": "deposit",
+                       "deps": [["account", "pettycash"], ["account", "bank"]], "cause": cause}])
+    assert _reasons(shop, report)[0]["resolved"] is False
+
+
+def test_a_line_deleted_in_xero_then_removed_from_the_report_is_resolved(shop, xero):
+    report = make_report(shop.entity, D3, created_by=shop.owner.id, publishing_status="failed")
+    _history(report, [{"text": "Expense 'Coffee' - x", "scope": "expense", "expense_id": str(uuid.uuid4()),
+                       "cause": "deleted"}])
+    assert _reasons(shop, report)[0]["resolved"] is True

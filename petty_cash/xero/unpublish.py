@@ -17,9 +17,8 @@ The caller (``services/report_actions.py::delete_report``) blocks the delete on 
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date
 
 import requests
 from minty_db.models import Report, ReportExpense
@@ -84,19 +83,6 @@ def entries(report: Report, record: dict) -> list[Entry]:
     return found
 
 
-def _xero_date(value) -> date | None:
-    """Xero's ``/Date(1572480000000+0000)/`` or an ISO date, as a date."""
-    if not value:
-        return None
-    match = re.match(r"/Date\((-?\d+)", str(value))
-    if match:
-        return datetime.fromtimestamp(int(match.group(1)) / 1000, tz=UTC).date()
-    try:
-        return datetime.fromisoformat(str(value)[:10]).date()
-    except ValueError:
-        return None
-
-
 def _lock_reason(run: steps.Run, day: date) -> str | None:
     try:
         response = client.get("Organisation", run.access_token, run.org)
@@ -113,8 +99,8 @@ def _lock_reason(run: steps.Run, day: date) -> str | None:
         return NO_LOCK_DATE
     # both locks, the later one: Xero's period lock binds everyone but advisers, the year-end lock
     # everyone - the safe reading, as a refused delete only asks for a lock date to move
-    locks = [d for d in (_xero_date(organisation.get("PeriodLockDate")),
-                         _xero_date(organisation.get("EndOfYearLockDate"))) if d]
+    locks = [d for d in (steps.xero_date(organisation.get("PeriodLockDate")),
+                         steps.xero_date(organisation.get("EndOfYearLockDate"))) if d]
     if locks and day <= max(locks):
         lock = max(locks)
         return LOCKED.format(day=f"{lock.day} {lock:%b %Y}")

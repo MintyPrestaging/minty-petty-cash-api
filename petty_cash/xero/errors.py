@@ -40,10 +40,11 @@ XERO_AUTH_EXPIRED = "Xero connection has expired"
 # duplicates, which means Xero can refuse where it previously just accepted a
 # second copy. These two are the refusals a user can actually act on, so they
 # get named wording instead of Xero's raw validation text.
-XERO_RECONCILED = (
-    "this entry is already reconciled in Xero, so it cannot be changed there. "
-    "Unreconcile it in Xero, then publish again"
-)
+XERO_RECONCILED = "reconciled in Xero, so it can't be changed. Unreconcile it in Xero first, then republish"
+#: An entry this report made that Xero no longer has (deleted or voided there, or gone): it is made
+#: again only when the person asks, with Republish all (the user, 2026-12-24) - it may have been
+#: deleted on purpose.
+XERO_DELETED = "deleted in Xero. Republish all to put it back"
 #: Xero still refusing for its rate limit (429) once the publish has waited what it may (2026-12-23,
 #: ``minty_shared.ratelimit``): nothing is wrong with the entry.
 XERO_BUSY = "Xero is busy just now, wait a minute and publish again"
@@ -369,9 +370,10 @@ class PublishFailureReason:
         the report-history page re-check resolution and selectively re-publish
         later.  ``cause`` (``refused``: Xero refused the entry; ``receipt``: its receipt
         didn't reach Xero) and ``sent_account_code`` tell the re-check what Minty's copies
-        can't (2026-12-24).  ``module`` is the stable orchestrator key (e.g. ``invoices``);
+        can't (2026-12-24; ``deleted`` / ``reconciled``: the entry is gone from Xero / reconciled
+        there, open until a publish).  ``module`` is the stable orchestrator key (e.g. ``invoices``);
         ``module_label`` is the human prefix (e.g. ``Cash sales``).  Last writer
-        wins per ``module_label``.
+        wins per line (``expense_id``), else per ``module_label``.
         """
         if not module_label or not reason:
             return
@@ -388,12 +390,14 @@ class PublishFailureReason:
             item["cause"] = cause
         if sent_account_code:
             item["sent_account_code"] = sent_account_code
-        if module_label in self._module_index:
-            idx = self._module_index[module_label]
+        # one item per line (2026-12-24: two lines on one account shared a label, and one reason)
+        key = f"expense:{expense_id}" if expense_id else module_label
+        if key in self._module_index:
+            idx = self._module_index[key]
             self._seen_text.discard(self._items[idx]["text"])
             self._items[idx] = item
         else:
-            self._module_index[module_label] = len(self._items)
+            self._module_index[key] = len(self._items)
             self._items.append(item)
         self._seen_text.add(text)
 

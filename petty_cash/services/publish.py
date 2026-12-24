@@ -319,9 +319,10 @@ def sync_connection_status(entity: Entity, access_token: str) -> None:
         logger.info("Publish: company %s is no longer connected in Xero; status updated", entity.id)
 
 
-def start_publish(entity_id, report: Report, person) -> dict:
+def start_publish(entity_id, report: Report, person, republish_all: bool = False) -> dict:
     """Start the publish of ``report`` (this company's, viewable, ``REPORT_PUBLISH`` - checked by the
-    route). The 202 answer; raises ``PublishRefused``."""
+    route). ``republish_all``: the pop-up's Republish all (2026-12-24) - every step, not only what
+    failed, and an entry deleted in Xero made again. The 202 answer; raises ``PublishRefused``."""
     entity = Entity.objects.get(id=entity_id)
     if (entity.setup_mode == "minty" and entity.xero_org_id) or entity.xero_matching in HOLDING_MATCHES:
         # An organisation is recorded but the accounts aren't matched (a first connect, a new
@@ -389,7 +390,8 @@ def start_publish(entity_id, report: Report, person) -> dict:
 
     try:
         threading.Thread(target=logctx.carry_context(_in_background),
-                         args=(entity_id, report.id, getattr(person, "id", None), prior), daemon=True).start()
+                         args=(entity_id, report.id, getattr(person, "id", None), prior, republish_all),
+                         daemon=True).start()
     except Exception:
         _unstick(report.id)
         raise
@@ -480,8 +482,8 @@ def _in_background(*args) -> None:
         connection.close()
 
 
-def run_publish(entity_id, report_id, user_id, prior) -> None:
-    """The background publish of one report."""
+def run_publish(entity_id, report_id, user_id, prior, republish_all: bool = False) -> None:
+    """The background publish of one report (``republish_all``: see ``start_publish``)."""
     try:
         report = Report.objects.filter(id=report_id).first()
         if report is None:
@@ -498,9 +500,9 @@ def run_publish(entity_id, report_id, user_id, prior) -> None:
                              error_code="XERO_RECONNECT" if unavailable.reconnect else "XERO_UNREACHABLE")
             return
         run = Run(entity=entity, access_token=token.access_token, org=str(token.xero_org_id or entity.xero_org_id),
-                  currency=currency_code(entity_id))
+                  currency=currency_code(entity_id), recreate_gone=republish_all)
         with ratelimit.patient():  # a background run waits out Xero's rate limit (2026-12-23)
-            result = publish_report(run, report, _retry_filter(report, prior))
+            result = publish_report(run, report, None if republish_all else _retry_filter(report, prior))
         _finish(report_id, user_id, result)
         if result.get("failed", 1):
             record_job_error(PUBLISH_JOB, PublishIncomplete(result), entity_id=entity_id, user_id=user_id)

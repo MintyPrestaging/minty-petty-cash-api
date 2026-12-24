@@ -17,12 +17,16 @@ Differences from Flask, deliberate:
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
 
 import requests
 from minty_db.models import AccountInfo, Entity, Report, ReportExpense
 
+from petty_cash import money
 from petty_cash.money import cents
 from petty_cash.services.xero_settings import account_for_role, contact_for_role
 from petty_cash.xero import client, publish_record
@@ -39,6 +43,7 @@ from petty_cash.xero.errors import (
     XERO_AUTH_EXPIRED,
     XERO_BUSY,
     XERO_CURRENCY,
+    XERO_DELETED,
     XERO_HAS_PAYMENT,
     XERO_NOT_CHANGEABLE,
     XERO_RECONCILED,
@@ -64,7 +69,11 @@ SYSTEM_ACCOUNT_CODES = {"497", "498", "499"}
 #: supplier's status, a busy Xero, a sign-in): any other refusal is marked ``refused`` and stays open
 #: while the line keeps the account sent (2026-12-24: 498 refused, read ACTIVE in the copy).
 _RECHECKED_REFUSALS = {"contact is archived in Xero", "contact no longer exists in Xero", XERO_BUSY,
-                       XERO_AUTH_EXPIRED, XERO_RECONCILED, XERO_HAS_PAYMENT, "no permission to post this in Xero"}
+                       XERO_AUTH_EXPIRED, XERO_HAS_PAYMENT, "no permission to post this in Xero"}
+#: Reasons only a publish can clear (2026-12-24): the entry's state in Xero, not Minty's copies.
+_CAUSES = {XERO_RECONCILED: "reconciled", XERO_DELETED: "deleted"}
+#: Xero's answer for an entry it no longer has.
+GONE = {"DELETED", "VOIDED"}
 #: Expenses go in batches of five with a short pause between, as Flask sends them.
 EXPENSE_BATCH = 5
 BATCH_PAUSE = 0.5
@@ -82,11 +91,32 @@ class Run:
     pfr: PublishFailureReason = field(default_factory=PublishFailureReason)
     #: ``XERO_CURRENCY`` refined once per run (``errors.currency_refusal``), on the first currency refusal.
     currency_sentence: str | None = None
+    #: Republish all (the user, 2026-12-24): an entry deleted in Xero is made again. Otherwise it
+    #: fails with ``XERO_DELETED`` and the record keeps its id, so the person is asked first.
+    recreate_gone: bool = False
 
 
 def _amount(value) -> float:
     """A stored amount as Xero's JSON number."""
     return float(cents(value))
+
+
+def _labelled(run: Run, name: str, value) -> str:
+    """An entry's name with its amount, as the reasons say it (2026-12-24): ``Deposit HKD 2,000.00``."""
+    return f"{name} {money.text(run.currency, value) if run.currency else f'{cents(value):,.2f}'}"
+
+
+def xero_date(value) -> date | None:
+    """Xero's ``/Date(1572480000000+0000)/`` or an ISO date, as a date."""
+    if not value:
+        return None
+    match = re.match(r"/Date\((-?\d+)", str(value))
+    if match:
+        return datetime.fromtimestamp(int(match.group(1)) / 1000, tz=UTC).date()
+    try:
+        return datetime.fromisoformat(str(value)[:10]).date()
+    except ValueError:
+        return None
 
 
 #: A contact Xero couldn't be asked about or refused (owner's decisions doc C1, 2026-11-19): the entry
@@ -115,6 +145,8 @@ def _contact_id(run: Run, contact) -> tuple[str | None, str]:
 
 def _module_error(run: Run, label: str, reason: str, meta: dict | None = None) -> None:
     meta = meta or {}
+    if reason in _CAUSES and not meta.get("cause"):
+        meta = {**meta, "cause": _CAUSES[reason]}
     if reason == XERO_CURRENCY:
         if run.currency_sentence is None:
             run.currency_sentence = currency_refusal(run.access_token, run.org, run.currency, run.entity.id)
@@ -187,39 +219,101 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
     if response.status_code != 200:
         logger.error("Publish: Xero refused a bank transaction (%s): %s %s", label, response.status_code,
                      (response.text or "")[:500])
-        if existing_id and response.status_code in (400, 404) and _transaction_gone(run, existing_id):
-            # deleted or voided in Xero (Dine at Venus 2, 2026-12-23: "not of valid status for
-            # modification" for good): made again, and the caller records the new one
-            logger.warning("Publish: transaction %s is gone from Xero; %s made again", existing_id, label)
-            return bank_transaction(run, day, kind=kind, purpose=purpose, contact_id=given_contact,
-                                    bank_account_id=bank_account_id, line_items=line_items, label=label,
-                                    meta=meta, subject=subject, contact_name=contact_name)
+        found = None
+        if existing_id and response.status_code in (400, 404):
+            # Xero won't update it (Dine at Venus 2, 2026-12-23: "not of valid status for
+            # modification" for good): what Xero holds says why
+            state, found = _read_entry(run, "BankTransactions", existing_id)
+            if state == "gone":
+                if not run.recreate_gone:
+                    logger.warning("Publish: transaction %s is gone from Xero; %s waits for Republish all",
+                                   existing_id, label)
+                    _module_error(run, label, XERO_DELETED, meta)
+                    return False
+                logger.warning("Publish: transaction %s is gone from Xero; %s made again", existing_id, label)
+                return bank_transaction(run, day, kind=kind, purpose=purpose, contact_id=given_contact,
+                                        bank_account_id=bank_account_id, line_items=line_items, label=label,
+                                        meta=meta, subject=subject, contact_name=contact_name)
+            if state == "here" and _same_transaction(found, transaction, day):
+                # reconciled (or locked) but already as Minty has it: nothing to change (the user,
+                # 2026-12-24)
+                logger.info("Publish: transaction %s is in Xero as Minty has it; %s left alone", existing_id, label)
+                return existing_id
         why = translate_xero_error(response.status_code, response.text, subject=subject)
-        if existing_id and "not of valid status" in (response.text or "").lower():
+        if found and found.get("IsReconciled"):
+            why = XERO_RECONCILED
+        elif existing_id and "not of valid status" in (response.text or "").lower():
             why = XERO_NOT_CHANGEABLE
-        _module_error(run, label, why, meta if why in _RECHECKED_REFUSALS else {**meta, "cause": "refused"})
+        _module_error(run, label, why,
+                      meta if why in _RECHECKED_REFUSALS or why in _CAUSES else {**meta, "cause": "refused"})
         return False
     created = client.parse_id(response.text, "BankTransactions", "BankTransactionID")
     return created or True
 
 
-def _transaction_gone(run: Run, transaction_id: str) -> bool:
-    """True when Xero no longer has the bank transaction to update: 404, DELETED or VOIDED. Xero not
-    answering is not gone (the refusal stands)."""
+def _read_entry(run: Run, collection: str, xero_id: str) -> tuple[str, dict | None]:
+    """What Xero holds for a recorded entry: ``("gone", None)`` for 404, DELETED or VOIDED;
+    ``("here", entry)``; ``("unknown", None)`` when Xero doesn't answer or says nothing readable -
+    never taken as gone."""
     try:
-        response = client.get(f"BankTransactions/{transaction_id}", run.access_token, run.org)
+        response = client.get(f"{collection}/{xero_id}", run.access_token, run.org)
     except requests.RequestException as exc:
-        logger.error("Publish: reading transaction %s failed: %s", transaction_id, exc)
-        return False
+        logger.error("Publish: reading %s %s failed: %s", collection, xero_id, exc)
+        return "unknown", None
     if response.status_code == 404:
-        return True
+        return "gone", None
     if response.status_code != 200:
-        return False
+        logger.error("Publish: Xero refused reading %s %s: %s", collection, xero_id, response.status_code)
+        return "unknown", None
     try:
-        found = (response.json().get("BankTransactions") or [{}])[0]
+        found = (response.json().get(collection) or [None])[0]
     except (ValueError, AttributeError, IndexError):
+        found = None
+    if not isinstance(found, dict) or not found:
+        return "unknown", None
+    if str(found.get("Status") or "").upper() in GONE:
+        return "gone", None
+    return "here", found
+
+
+def _decimal(value) -> Decimal | None:
+    try:
+        return cents(Decimal(str(value)))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _same_id(a, b) -> bool:
+    return str(a or "").lower() == str(b or "").lower()
+
+
+def _same_transaction(found: dict, sent: dict, day) -> bool:
+    """Xero's transaction is what Minty would send: type, day, bank account, contact, currency, and
+    each line's amount, account code and description."""
+    lines = found.get("LineItems") or []
+    if (str(found.get("Type") or "").upper() != sent["type"]
+            or xero_date(found.get("DateString") or found.get("Date")) != day
+            or not _same_id((found.get("BankAccount") or {}).get("AccountID"), sent["bankAccount"]["accountID"])
+            or not _same_id((found.get("Contact") or {}).get("ContactID"), (sent.get("contact") or {}).get("contactID"))
+            or (found.get("CurrencyCode") or sent["currencyCode"]) != sent["currencyCode"]
+            or len(lines) != len(sent["lineItems"])):
         return False
-    return str(found.get("Status") or "").upper() in ("DELETED", "VOIDED")
+    for have, want in zip(lines, sent["lineItems"], strict=True):
+        unit, quantity = _decimal(have.get("UnitAmount")), _decimal(have.get("Quantity") or 1)
+        if (unit is None or quantity is None
+                or cents(unit * quantity) != cents(Decimal(str(want["unitAmount"])) * Decimal(str(want.get("quantity", 1))))
+                or str(have.get("AccountCode") or "") != str(want.get("accountCode") or "")
+                or (have.get("Description") or "").strip() != (want.get("description") or "").strip()):
+            return False
+    return True
+
+
+def _same_transfer(found: dict, from_account, to_account, amount, day) -> bool:
+    """Xero's transfer is what Minty would send: the two accounts, the amount and the day."""
+    return (_same_id((found.get("FromBankAccount") or {}).get("AccountID"), from_account)
+            and _same_id((found.get("ToBankAccount") or {}).get("AccountID"), to_account)
+            and _decimal(found.get("Amount")) == cents(amount)
+            and xero_date(found.get("DateString") or found.get("Date")) == day)
 
 
 def _receipt_in_xero(run: Run, line: ReportExpense, transaction_id, label: str, meta: dict) -> bool:
@@ -269,14 +363,31 @@ def bank_transfer(run: Run, report, day, *, from_account, to_account, amount, pu
         "Date": day.isoformat(), "Amount": _amount(amount), "Reference": reference,
     }]}
     if existing_id:
-        deleted, why = _delete_transfer(run, existing_id)
+        # read first (2026-12-24): an unchanged one stays, a reconciled one is never deleted, one
+        # gone waits for Republish all; the record is forgotten only once Xero has no transfer
+        # (before, a refused delete was forgotten too and the next republish made a second one)
+        state, found = _read_entry(run, "BankTransfers", existing_id)
+        if state == "unknown":
+            _module_error(run, label, "could not reach Xero, please try again", meta)
+            return False
+        if state == "gone" and not run.recreate_gone:
+            _module_error(run, label, XERO_DELETED, meta)
+            return False
+        if state == "here":
+            if _same_transfer(found, from_account, to_account, amount, day):
+                logger.info("Publish: transfer %s is in Xero as Minty has it; %s left alone", existing_id, label)
+                return existing_id
+            if found.get("FromIsReconciled") or found.get("ToIsReconciled"):
+                _module_error(run, label, XERO_RECONCILED, meta)
+                return False
+            deleted, why = _delete_transfer(run, existing_id)
+            if not deleted:
+                logger.error("Publish: transfer %s not deleted; no replacement, it would duplicate", existing_id)
+                _module_error(run, label, why or "the previous transfer could not be removed from Xero", meta)
+                return False
         # Forget BEFORE creating: a failed create then leaves no id pointing at nothing.
         if module:
             publish_record.forget_object(report.id, module)
-        if not deleted:
-            logger.error("Publish: transfer %s not deleted; no replacement, it would duplicate", existing_id)
-            _module_error(run, label, why or "the previous transfer could not be removed from Xero", meta)
-            return False
     try:
         response = client.post("BankTransfers", run.access_token, run.org, payload)
     except requests.RequestException as exc:
@@ -305,6 +416,7 @@ def withdrawal(run: Run, report: Report, existing) -> tuple[int, int]:
     """The cash added at the start: from the director (a transaction) or the company's bank (a transfer
     from the Cash Addition Bank Account, which may differ from the deposit's bank - 2026-12-21)."""
     day = report.transaction_date
+    label = _labelled(run, "Withdrawal", report.cash_addition)
     try:
         if report.cash_addition_type == "personal":
             director = contact_for_role(run.entity.id, "director_contact")
@@ -321,7 +433,7 @@ def withdrawal(run: Run, report: Report, existing) -> tuple[int, int]:
             meta = {"scope": "entity", "deps": DEPS_WITHDRAWAL_PERSONAL, "module": "withdrawal_from"}
             director_id, reason = _contact_id(run, director)
             if director_id is None:
-                _module_error(run, "Withdrawal", reason, meta)
+                _module_error(run, label, reason, meta)
                 return 0, 1
             made = bank_transaction(
                 run, day, kind="RECEIVE", purpose="withdrawal", contact_id=director_id, contact_name=director.name,
@@ -329,7 +441,7 @@ def withdrawal(run: Run, report: Report, existing) -> tuple[int, int]:
                 line_items=[{"description": f"Amount due to {director.name}", "quantity": 1,
                              "unitAmount": _amount(report.cash_addition), "accountCode": director_code,
                              "taxType": "NONE"}],
-                label="Withdrawal", meta=meta, existing_id=_existing_id(existing, "BANK_TRANSACTION"),
+                label=label, meta=meta, existing_id=_existing_id(existing, "BANK_TRANSACTION"),
             )
             if made:
                 _record(run, report, "withdrawal_from", made, "BANK_TRANSACTION")
@@ -339,18 +451,18 @@ def withdrawal(run: Run, report: Report, existing) -> tuple[int, int]:
                 run, report, day,
                 from_account=(account_for_role(run.entity.id, "cash_addition_bank") or {}).get("xero_account_id"),
                 to_account=(account_for_role(run.entity.id, "pettycash") or {}).get("xero_account_id"),
-                amount=report.cash_addition, purpose="company", label="Withdrawal",
+                amount=report.cash_addition, purpose="company", label=label,
                 meta={"scope": "entity", "deps": DEPS_WITHDRAWAL_COMPANY, "module": "withdrawal_from"},
                 existing_id=_existing_id(existing, "BANK_TRANSFER"), module="withdrawal_from",
             )
             if made:
                 _record(run, report, "withdrawal_from", made, "BANK_TRANSFER", amount=_amount(report.cash_addition))
             return (1, 0) if made else (0, 1)
-        _module_error(run, "Withdrawal", "withdrawal type is not set")
+        _module_error(run, label, "withdrawal type is not set")
         return 0, 1
     except Exception:
         logger.exception("Publish: the withdrawal failed for report %s", report.id)
-        _module_error(run, "Withdrawal", "Xero rejected this entry")
+        _module_error(run, label, "Xero rejected this entry")
         return 0, 1
 
 
@@ -370,9 +482,10 @@ def cash_sales(run: Run, report: Report, lines, existing) -> tuple[int, int]:
     """The day's sales as one authorised sales invoice to the cash sale contact, a line per sales
     account (``sales_lines``)."""
     meta = {"scope": "entity", "deps": DEPS_CASH_SALES, "module": "invoices"}
+    label = _labelled(run, "Cash sales", sum((amount for _, amount, _ in lines), Decimal("0")))
     if not run.currency:
         logger.error("Publish: company %s has no currency; cash sales not posted", run.entity.id)
-        _module_error(run, "Cash sales", NO_CURRENCY, meta)
+        _module_error(run, label, NO_CURRENCY, meta)
         return 0, 1
     try:
         contact = contact_for_role(run.entity.id, "cashsale_contact")
@@ -382,7 +495,7 @@ def cash_sales(run: Run, report: Report, lines, existing) -> tuple[int, int]:
             return 0, 1
         contact_id, reason = _contact_id(run, contact)
         if contact_id is None:
-            _module_error(run, "Cash sales", reason, meta)
+            _module_error(run, label, reason, meta)
             return 0, 1
         day = report.transaction_date
         stamp = f"MT{day.strftime('%Y%m%d')}"
@@ -403,12 +516,12 @@ def cash_sales(run: Run, report: Report, lines, existing) -> tuple[int, int]:
             response = _invoice_call(run, payload, existing_id)
         except requests.RequestException as exc:
             logger.error("Publish: Xero unreachable for the cash sales invoice: %s", exc)
-            _module_error(run, "Cash sales", "could not reach Xero, please try again", meta)
+            _module_error(run, label, "could not reach Xero, please try again", meta)
             return 0, 1
         if response.status_code != 200:
             logger.error("Publish: Xero refused the cash sales invoice: %s %s", response.status_code,
                          (response.text or "")[:500])
-            _module_error(run, "Cash sales",
+            _module_error(run, label,
                           translate_xero_error(response.status_code, response.text, subject="account"), meta)
             return 0, 1
         made = client.parse_id(response.text, "Invoices", "InvoiceID") or True
@@ -416,7 +529,7 @@ def cash_sales(run: Run, report: Report, lines, existing) -> tuple[int, int]:
         return 1, 0
     except Exception:
         logger.exception("Publish: the cash sales invoice failed for report %s", report.id)
-        _module_error(run, "Cash sales", "Xero rejected this entry", meta)
+        _module_error(run, label, "Xero rejected this entry", meta)
         return 0, 1
 
 
@@ -453,7 +566,7 @@ def expenses(run: Run, report: Report, existing: dict, only_ids=None) -> tuple[i
             if index and index % EXPENSE_BATCH == 0:
                 time.sleep(BATCH_PAUSE)
             contact = line.contact
-            label = f"Expense '{_item(line)}'"
+            label = _labelled(run, f"Expense '{_item(line)}'", line.amount)
             xero_contact, reason = _contact_id(run, contact) if contact else (None, "")
             meta = {"scope": "expense", "expense_id": str(line.id), "failed_contact_id": xero_contact,
                     "module": "expenses"}
@@ -497,12 +610,13 @@ def expenses(run: Run, report: Report, existing: dict, only_ids=None) -> tuple[i
 
 def deposit(run: Run, report: Report, existing) -> tuple[int, int]:
     meta = {"scope": "entity", "deps": DEPS_DEPOSIT, "module": "deposit"}
+    label = _labelled(run, "Deposit", report.bank_deposit)
     try:
         made = bank_transfer(
             run, report, report.transaction_date,
             from_account=(account_for_role(run.entity.id, "pettycash") or {}).get("xero_account_id"),
             to_account=(account_for_role(run.entity.id, "bank") or {}).get("xero_account_id"),
-            amount=report.bank_deposit, purpose="deposit", label="Deposit", meta=meta,
+            amount=report.bank_deposit, purpose="deposit", label=label, meta=meta,
             existing_id=_existing_id(existing, "BANK_TRANSFER"), module="deposit",
         )
         if made:
@@ -510,7 +624,7 @@ def deposit(run: Run, report: Report, existing) -> tuple[int, int]:
         return (1, 0) if made else (0, 1)
     except Exception:
         logger.exception("Publish: the deposit failed for report %s", report.id)
-        _module_error(run, "Deposit", "Xero rejected this entry", meta)
+        _module_error(run, label, "Xero rejected this entry", meta)
         return 0, 1
 
 
@@ -522,19 +636,20 @@ def _discrepancy_word(value) -> str | None:
 def discrepancy(run: Run, report: Report, existing) -> tuple[int, int]:
     """The counted difference: a short day spends from petty cash, an over day receives into it."""
     meta = {"scope": "entity", "deps": DEPS_DISCREPANCY, "module": "discrepancy"}
+    label = _labelled(run, "Discrepancy", abs(cents(report.discrepancy_amount)))
     try:
         word = _discrepancy_word(report.discrepancy_type)
         if word not in ("over", "short"):
-            _module_error(run, "Discrepancy", "the discrepancy type is not set")
+            _module_error(run, label, "the discrepancy type is not set")
             return 0, 1
         contact = contact_for_role(run.entity.id, "discrepancy_contact")
         if contact is None:
-            _module_error(run, "Discrepancy", "discrepancy contact is not set up in Xero settings",
+            _module_error(run, label, "discrepancy contact is not set up in Xero settings",
                           {"scope": "entity", "deps": [["contact", "discrepancy_contact"]], "module": "discrepancy"})
             return 0, 1
         contact_id, reason = _contact_id(run, contact)
         if contact_id is None:
-            _module_error(run, "Discrepancy", reason, meta)
+            _module_error(run, label, reason, meta)
             return 0, 1
         made = bank_transaction(
             run, report.transaction_date, kind="SPEND" if word == "short" else "RECEIVE", purpose="discrepancy",
@@ -543,14 +658,14 @@ def discrepancy(run: Run, report: Report, existing) -> tuple[int, int]:
             line_items=[{"description": report.discrepancy_reason, "unitAmount": abs(_amount(report.discrepancy_amount)),
                          "accountCode": (account_for_role(run.entity.id, "discrepancy_account") or {}).get("account_code"),
                          "taxType": "NONE"}],
-            label="Discrepancy", meta=meta, existing_id=_existing_id(existing, "BANK_TRANSACTION"),
+            label=label, meta=meta, existing_id=_existing_id(existing, "BANK_TRANSACTION"),
         )
         if made:
             _record(run, report, "discrepancy", made, "BANK_TRANSACTION")
         return (1, 0) if made else (0, 1)
     except Exception:
         logger.exception("Publish: the discrepancy failed for report %s", report.id)
-        _module_error(run, "Discrepancy", "Xero rejected this entry", meta)
+        _module_error(run, label, "Xero rejected this entry", meta)
         return 0, 1
 
 

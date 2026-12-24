@@ -203,17 +203,23 @@ def _infer_deps(text: str | None) -> list[list[str]]:
     return []
 
 
+#: Causes no copy in Minty can clear (``steps._module_error``).
+OPEN_UNTIL_PUBLISHED = {"receipt", "deleted", "reconciled"}
+
+
 def _resolve_item(entity_id, report_id, item: dict, cache: dict) -> tuple[bool, bool]:
     """``(resolved, resolvable)`` for one item."""
     targets = _expense_targets(report_id, item)
+    if targets is not None and not targets:
+        return True, True  # the line was removed: nothing left to fix
+    # What Minty's copies can't tell (2026-12-24): a receipt that didn't reach Xero, an entry deleted
+    # or reconciled in Xero - only a publish clears them (a reconciled line read resolved before, so
+    # the pop-up lost it).
+    if item.get("cause") in OPEN_UNTIL_PUBLISHED:
+        return False, True
     if targets is not None:
-        if not targets:
-            return True, True  # the line was removed: nothing left to fix
-        # What Minty's copies can't tell (2026-12-24): a receipt that didn't reach Xero needs a
-        # publish; a line Xero refused (498 reads ACTIVE in the copy) stays open while it keeps
-        # the account that was sent.
-        if item.get("cause") == "receipt":
-            return False, True
+        # a line Xero refused (498 reads ACTIVE in the copy) stays open while it keeps the account
+        # that was sent
         sent = str(item.get("sent_account_code") or "").strip()
         if item.get("cause") == "refused" and sent and any(
             str((line.account.xero_code if line.account else "") or "").strip() == sent for line in targets

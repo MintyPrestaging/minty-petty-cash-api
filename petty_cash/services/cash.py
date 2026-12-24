@@ -24,6 +24,7 @@ from django.db import transaction
 from minty_db.enums import ReportStatus
 from minty_db.models import Report
 
+from petty_cash import money
 from petty_cash.money import cents
 from petty_cash.services.denominations import denominations_for, save_counts
 from petty_cash.services.reports import (
@@ -54,12 +55,8 @@ class CashRefused(Exception):
 
 
 def _money(report: Report, value: Decimal) -> str:
-    """``HKD 1,234.50`` - the company's code, a NON-BREAKING space (so a line never splits them), two
-    places (owner, 2026-10-21: as every app writes an amount). With no currency the number says so,
-    never a silent "$": ``155.00 (No currency selected)``."""
-    code = currency_code(report.entity_id)
-    amount = f"{cents(value):,.2f}"
-    return f"{code}\u00a0{amount}" if code else f"{amount} (No currency selected)"
+    """``HKD 1,234.50`` in the company's currency (``money.text``)."""
+    return money.text(currency_code(report.entity_id), value)
 
 
 def cash_on_hand(report: Report) -> Decimal:

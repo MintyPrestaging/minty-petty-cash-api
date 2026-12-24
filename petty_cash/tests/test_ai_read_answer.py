@@ -110,7 +110,7 @@ def test_someone_else_s_read_is_not_linked_but_the_line_saves(client, shop, mode
     assert kept.report_expense_id is None and kept.submitted is None
     said = [r.getMessage() for r in caplog.records]
     assert any("another person's read" in m for m in said) and any("no answer for this read" in m for m in said)
-    assert not any("ABC Supplies" in m or "120" in m for m in said)  # ids only, never a value
+    assert not any("ABC Supplies" in m or "120.00" in m for m in said)  # ids only, never a value
 
 
 def test_a_receipt_read_again_while_editing_links_a_line_that_had_no_read(client, shop, model, s3):

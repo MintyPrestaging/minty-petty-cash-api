@@ -35,6 +35,7 @@ from petty_cash.xero.contacts import (
     xero_id_for,
 )
 from petty_cash.xero.errors import (
+    RECEIPT_NOT_IN_XERO,
     XERO_BUSY,
     XERO_CURRENCY,
     PublishFailureReason,
@@ -129,7 +130,7 @@ def _record(run: Run, report, module: str, xero_id, object_type: str, **extra) -
 
 def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank_account_id, line_items,
                      label: str, meta: dict, subject: str = "contact", existing_id=None,
-                     line: ReportExpense | None = None, contact_name: str | None = None):
+                     contact_name: str | None = None):
     """Post (or, with ``existing_id``, update) a bank transaction. Its id (or True) or False.
     ``purpose`` names its reference: ``expense``, ``discrepancy``, else a withdrawal."""
     if not run.currency:
@@ -175,13 +176,25 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
         _module_error(run, label, translate_xero_error(response.status_code, response.text, subject=subject), meta)
         return False
     created = client.parse_id(response.text, "BankTransactions", "BankTransactionID")
-    if line is not None and created:
-        try:
-            if not attach_receipt(run, line, created):
-                logger.warning("Publish: transaction %s made, its receipt not attached", created)
-        except Exception:  # the transaction stands; the receipt is logged
-            logger.exception("Publish: attaching the receipt for line %s failed", line.id)
     return created or True
+
+
+def _receipt_in_xero(run: Run, line: ReportExpense, transaction_id, label: str, meta: dict) -> bool:
+    """The line's receipt on its transaction. False when it did not reach Xero: the line fails with
+    a reason (2026-12-24; before, the report read published with a transaction missing its receipt)
+    while the transaction stays recorded, so publishing again updates it and sends the receipt."""
+    if transaction_id is True:  # Xero's answer named no transaction: nothing to put a receipt on
+        return True
+    try:
+        attached = attach_receipt(run, line, transaction_id)
+    except Exception:
+        logger.exception("Publish: attaching the receipt for line %s failed", line.id)
+        attached = False
+    if attached is False:
+        logger.warning("Publish: transaction %s made, its receipt not in Xero; the line fails", transaction_id)
+        _module_error(run, label, RECEIPT_NOT_IN_XERO, meta)
+        return False
+    return True
 
 
 def _delete_transfer(run: Run, transfer_id: str) -> tuple[bool, str | None]:
@@ -416,7 +429,7 @@ def expenses(run: Run, report: Report, existing: dict, only_ids=None) -> tuple[i
                     line_items=[{"description": _line_description(line), "unitAmount": _amount(line.amount),
                                  "accountCode": code,
                                  "taxType": "NONE"}],
-                    label=label, meta=meta, existing_id=(existing or {}).get(str(line.id)), line=line,
+                    label=label, meta=meta, existing_id=(existing or {}).get(str(line.id)),
                     # The name a lost supplier is made again under: the synced name, else the item.
                     contact_name=(contact.name if contact and contact.name else None) or _item(line),
                 )
@@ -427,7 +440,8 @@ def expenses(run: Run, report: Report, existing: dict, only_ids=None) -> tuple[i
             if made:
                 publish_record.record_object(report.id, run.org, "expenses", made, source_id=str(line.id),
                                              object_type="BANK_TRANSACTION")
-                succeeded += 1
+                if _receipt_in_xero(run, line, made, label, meta):
+                    succeeded += 1
         failed = len(lines) - succeeded
         logger.info("Publish: %s/%s expense line(s) in Xero for report %s", succeeded, len(lines), report.id)
         return succeeded, failed

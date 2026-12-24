@@ -8,14 +8,20 @@ delete the old ones, so a failed upload never leaves the transaction with none.
 Xero takes no HEIC: an iPhone photo kept as HEIC is sent as ``<name>.jpg``, made on the fly
 (``minty_shared.images.for_xero``; the user, 2026-11-24). The same photo always makes the same
 JPEG, so a republish still sees Xero's file as unchanged. Every other receipt goes as it is.
+
+A bucket read that fails is read again (``BUCKET_PAUSES``; 2026-12-24: Noodle Town's receipt was
+posted without its file after one closed connection); a file the bucket does not have is not.
+``attach_receipt`` tells the step whether the receipt is in Xero, so one that is not fails its line.
 """
 
 from __future__ import annotations
 
 import logging
 import mimetypes
+import time
 
 import requests
+from botocore.exceptions import ClientError
 from minty_db.models import Attachment, ReportExpenseAttachment
 from minty_shared import images
 
@@ -28,6 +34,35 @@ logger = logging.getLogger("petty-cash-api")
 FILES_API = "https://api.xero.com/files.xro/1.0"
 #: Generous: the publish may send a 10 MB receipt.
 RECEIPT_LIMIT = 32 * 1024 * 1024
+#: Seconds between tries of a bucket read that failed: 3 tries in all.
+BUCKET_PAUSES = (1, 3)
+_NOT_IN_BUCKET = frozenset({"NoSuchKey", "404", "NotFound"})
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _read_from_bucket(key: str) -> bytes | None:
+    """The receipt's bytes, read again after a failure (``BUCKET_PAUSES``); None (logged) when the
+    bucket does not have it or still fails."""
+    for tries, pause in enumerate((*BUCKET_PAUSES, None), start=1):
+        try:
+            return storage.read_receipt(key, RECEIPT_LIMIT)
+        except ClientError as exc:
+            if (exc.response.get("Error") or {}).get("Code") in _NOT_IN_BUCKET:
+                logger.error("Publish: receipt %s is not in the bucket", key)
+                return None
+            error: Exception = exc
+        except Exception as exc:  # the bucket's own errors are many (a closed connection, a timeout)
+            error = exc
+        if pause is None:
+            logger.error("Publish: could not read receipt %s from the bucket after %s tries: %s", key, tries, error)
+            return None
+        logger.warning("Publish: reading receipt %s from the bucket failed (%s); trying again in %s s",
+                       key, error, pause)
+        _pause(pause)
+    return None
 
 
 def _headers(run, **extra) -> dict[str, str]:
@@ -118,18 +153,17 @@ def _delete(run, file_ids: list[str]) -> None:
             logger.warning("Publish: deleting Xero file %s failed: %s", file_id, exc)
 
 
-def attach_receipt(run, line, transaction_id: str) -> bool:
-    """Put the line's first receipt on its bank transaction. False (logged) when it did not; the
-    transaction itself stands either way."""
+def attach_receipt(run, line, transaction_id: str) -> bool | None:
+    """Put the line's first receipt on its bank transaction: True when Xero has it (attached now, or
+    unchanged), None when the line has no receipt, False (logged) when it did not reach Xero - the
+    transaction itself stands either way; the step fails the line so a republish sends it."""
     key = first_receipt_key(line)
     if not key:
         logger.info("Publish: line %s has no receipt", line.id)
-        return False
+        return None
     name = (safe_stem(line.description or line.item) or "RECEIPT") + "." + key.split(".")[-1]
-    try:
-        data = storage.read_receipt(key, RECEIPT_LIMIT)
-    except Exception as exc:  # the bucket's own errors are many; the transaction stands
-        logger.error("Publish: could not read receipt %s from the bucket: %s", key, exc)
+    data = _read_from_bucket(key)
+    if data is None:
         return False
     try:
         # Xero takes no HEIC: an iPhone photo goes as <name>.jpg, made now (the user, 2026-11-24)

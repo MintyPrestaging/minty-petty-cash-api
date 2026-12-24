@@ -111,3 +111,28 @@ def test_the_budget_row_is_never_held_by_the_callers_transaction(gate, settings)
                     assert cur.fetchone() == (1,)
     finally:
         other.close()
+
+
+def _backends() -> int:
+    with connection.cursor() as cur:
+        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()")
+        return cur.fetchone()[0]
+
+
+def test_a_call_leaves_no_connection_open(gate, monkeypatch):
+    """2026-12-24, prestaging: v0.43 kept a gate connection per thread for the thread's life and the
+    session pooler (15 clients) filled with idle ones; now each turn closes its own."""
+    import requests
+
+    seen: list[int] = []
+
+    def get(url, **kwargs):
+        seen.append(_backends())
+        return requests.Response()
+
+    monkeypatch.setattr(requests, "get", get)
+    before = _backends()
+    for _ in range(3):
+        xero_gate.send("get", "https://api.xero.com/api.xro/2.0/Contacts", headers={"Xero-Tenant-Id": gate})
+    assert seen == [before + 1] * 3, "the turn's own connection, while it holds the slot"
+    assert _backends() == before

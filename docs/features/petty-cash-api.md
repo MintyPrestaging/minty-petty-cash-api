@@ -317,6 +317,26 @@ until then they were asked of Flask's `POST /api/internal/xero/publish-reasons`.
   publish); merged-away and archived ones are never offered; the save resolves either id.
 - Tests: `petty_cash/tests/test_publish.py` (C4 and the map routes), `test_suppliers.py`, `test_xero_settings.py`.
 
+## Receipts Xero never got: `manage.py attach_missing_xero_receipts` (2026-12-24)
+
+The one-off repair for expense transactions published without their receipt before the receipt
+retry (`642e04e`: a B2 read cut off, Xero's rate limit - Noodle Town, Pecorino SW, Jeon Po Jardine's
+Bazaar, Seoul Noodles TST on production). Minty keeps no Xero file id for a receipt
+(`report_expense_attachment.xero_attachment_id` is written empty), so the command asks Xero.
+
+- `python manage.py attach_missing_xero_receipts [--since YYYY-MM-DD] [--entity <id> ...]` lists:
+  for every published report (of that day on), each recorded expense transaction (this
+  organisation's, `publish_record`) whose line has a receipt, the files on it in Xero (one Files API
+  call each, in the organisation's budget, `ratelimit.patient`). One with no file is listed. Reads
+  Xero, writes nothing.
+- `--apply` attaches the line's first receipt as a publish does (`receipts.attach_receipt`); the
+  transaction is never sent again and nothing is deleted - a transaction with any file is left alone.
+- A company not connected, or with no Xero token, is skipped and named. A transaction Xero didn't
+  answer for is listed as not checked. The run ends in an error when a receipt it tried, or a
+  transaction it couldn't check, is still missing.
+- Production: list before the release, `--apply` after it, on the owner's yes (the next-release
+  runbook). Tests: `test_attach_missing_xero_receipts.py`.
+
 ## The duplicate reminder (the owner's decisions doc DUP1, 2026-11-19)
 
 Adding a line (`POST /reports/expenses/lines`), editing a draft line (`PATCH /expense-lines/{id}`) and a

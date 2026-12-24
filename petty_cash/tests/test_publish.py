@@ -385,11 +385,31 @@ def test_a_draft_is_refused(client, mapped, xero, threads):
     assert (resp.status_code, resp.json()) == (409, {"error": pub.DRAFT})
 
 
-def test_a_system_account_line_is_refused(client, mapped, xero, threads):
+@pytest.mark.parametrize("code", ["497", "498", "499"])
+def test_a_system_account_line_is_refused_naming_the_line_and_the_account(client, mapped, xero, threads, code):
+    """Xero's system expense accounts (2026-12-24, TESTING on the demo company: Xero refuses 498 and
+    takes 499) are refused before anything is sent, and the sentence says which line and account."""
     report = _report(mapped, expense_total=10)
-    _line(mapped, report, "Rounding", 10, code="497")
+    _line(mapped, report, "Rounding", 10, code=code)
     resp = _publish(client, mapped, report.id)
-    assert (resp.status_code, resp.json()) == (400, {"error": "System accounts are not allowed to be published to Xero."})
+    assert (resp.status_code, resp.json()) == (400, {"error": (
+        f"Expense 'Rounding receipt' is on {code} Account {code}, a Xero system account that can't take an "
+        "expense. Choose another account for it, then publish again.")})
+    assert threads == [] and [c for c in xero.calls if c[0] != "GET"] == []
+
+
+def test_several_system_account_lines_are_listed_one_a_line(client, mapped, xero, threads):
+    report = _report(mapped, expense_total=30)
+    _line(mapped, report, "Rounding", 10, code="497")
+    _line(mapped, report, "FX", 10, code="499")
+    _line(mapped, report, "Coffee", 10)
+    resp = _publish(client, mapped, report.id)
+    assert resp.status_code == 400
+    assert resp.json()["error"] == (
+        "These lines are on Xero system accounts, which can't take an expense:\n"
+        "• Expense 'Rounding receipt' - 497 Account 497\n"
+        "• Expense 'FX receipt' - 499 Account 499\n\n"
+        "Choose another account for each, then publish again.")
 
 
 def test_a_disconnected_company_is_never_re_connected_and_asked_to_reconnect(client, mapped, xero, threads):

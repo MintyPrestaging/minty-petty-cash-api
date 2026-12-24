@@ -356,11 +356,15 @@ def start_publish(entity_id, report: Report, person) -> dict:
         raise PublishRefused(DRAFT, 409)
     errors = system_account_errors(entity_id, report.id)
     if errors:
+        # each line and its account named (2026-12-24: one line read only "System accounts are not
+        # allowed to be published to Xero.")
         if len(errors) == 1:
-            message = errors[0]["message"]
+            message = (f"Expense '{errors[0]['expense']}' is on {errors[0]['account']}, a Xero system account "
+                       "that can't take an expense. Choose another account for it, then publish again.")
         else:
-            listed = "\n".join(f"• {e['expense']} - {e['account_code']}" for e in errors)
-            message = f"System accounts detected:\n{listed}\n\nPlease update."
+            listed = "\n".join(f"• Expense '{e['expense']}' - {e['account']}" for e in errors)
+            message = (f"These lines are on Xero system accounts, which can't take an expense:\n{listed}\n\n"
+                       "Choose another account for each, then publish again.")
         raise PublishRefused(message, 400)
     mismatch = currency_mismatch(entity_id, token.access_token, str(token.xero_org_id or entity.xero_org_id))
     if mismatch:

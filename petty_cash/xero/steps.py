@@ -56,7 +56,10 @@ DEPS_DISCREPANCY = [["contact", "discrepancy_contact"], ["account", "discrepancy
 DEPS_DEPOSIT = [["account", "pettycash"], ["account", "bank"]]
 DEPS_WITHDRAWAL_PERSONAL = [["contact", "director_contact"], ["account", "director"], ["account", "pettycash"]]
 DEPS_WITHDRAWAL_COMPANY = [["account", "cash_addition_bank"], ["account", "pettycash"]]
-SYSTEM_ACCOUNT_CODES = {"497"}
+#: Xero's system expense accounts by their default codes (497 Bank Revaluations, 498 Unrealised and 499
+#: Realised Currency Gains): refused before anything is sent (2026-12-24, TESTING: Xero refuses 498 and
+#: takes 499). Minty keeps no copy of Xero's SystemAccount flag yet; a column would make it exact.
+SYSTEM_ACCOUNT_CODES = {"497", "498", "499"}
 #: Xero refusals the reasons' re-check already reads right from Minty's copies or a fresh try (the
 #: supplier's status, a busy Xero, a sign-in): any other refusal is marked ``refused`` and stays open
 #: while the line keeps the account sent (2026-12-24: 498 refused, read ACTIVE in the copy).
@@ -684,12 +687,14 @@ def publish_report(run: Run, report: Report, retry_filter: dict | None = None) -
 def system_account_errors(entity_id, report_id) -> list[dict]:
     """Lines mapped to a Xero system account, which may not be published (Flask's
     ``validate_expenses_for_system_accounts``)."""
-    rows = list(ReportExpense.objects.filter(report_id=report_id).values_list("id", "account_id"))
-    accounts = {a.id: a for a in AccountInfo.objects.filter(id__in=[a for _, a in rows if a], entity_id=entity_id)}
+    rows = list(ReportExpense.objects.filter(report_id=report_id).order_by("created_at")
+                .values_list("id", "account_id", "description", "item"))
+    accounts = {a.id: a for a in AccountInfo.objects.filter(id__in=[r[1] for r in rows if r[1]], entity_id=entity_id)}
     errors = []
-    for line_id, account_id in rows:
+    for line_id, account_id, description, item in rows:
         account = accounts.get(account_id)
-        if account and str(account.xero_code or "").strip() in SYSTEM_ACCOUNT_CODES:
-            errors.append({"expense": account.name or f"Expense {line_id}", "account_code": account.xero_code,
-                           "message": "System accounts are not allowed to be published to Xero."})
+        code = str(account.xero_code or "").strip() if account else ""
+        if code in SYSTEM_ACCOUNT_CODES:
+            errors.append({"expense": (description or item or "").strip() or f"Expense {line_id}",
+                           "account": f"{code} {account.name or ''}".strip()})
     return errors

@@ -11,6 +11,10 @@ from config.settings import *  # noqa: E402, F401, F403
 # except that signing and verifying use the same one - the whole contract with Flask.
 SECRET_KEY = "test-secret-key-shared-with-flask"
 
+# The shared Xero budget (xero_gate) is off: the tests' fake Xero answers name made-up organisations.
+# petty_cash/tests/test_xero_gate_pg.py switches it on against the real table.
+MINTY_XERO_GATE = False
+
 # Two test databases, chosen by MINTY_TEST_PG_URI (the same knobs as the other Django APIs):
 #
 #   unset  -> SQLite in memory, tables built FROM THE MODELS (MIGRATION_MODULES has minty_db: None).

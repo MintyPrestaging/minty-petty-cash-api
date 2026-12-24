@@ -53,6 +53,7 @@ from minty_db.models import (
     XeroContactSync,
 )
 from minty_shared import logctx, ratelimit
+from minty_shared.django import xero_gate
 from minty_shared.django.ui_events import record_job_error
 
 from core.xero_tokens import XeroTokenUnavailable, xero_token
@@ -471,6 +472,7 @@ def _in_background(*args) -> None:
     try:
         run_publish(*args)
     finally:
+        xero_gate.close()
         connection.close()
 
 

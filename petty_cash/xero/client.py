@@ -10,7 +10,7 @@ import logging
 
 import requests
 from django.conf import settings
-from minty_shared import ratelimit
+from minty_shared.django import xero_gate
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -28,12 +28,13 @@ def headers(access_token: str, xero_org_id) -> dict[str, str]:
 
 
 def send(verb: str, url: str, **kwargs) -> requests.Response:
-    """Every call to Xero (accounting, files, connections): ``requests.<verb>(url, **kwargs)``, sent
-    again after a 429 when Xero's wait is one ``minty_shared.ratelimit`` allows - short while a person
-    waits, up to a minute inside the publish worker (``ratelimit.patient``). Raises
+    """Every call to Xero (accounting, files, connections): ``requests.<verb>(url, **kwargs)`` in the
+    organisation's budget shared by every Minty service and worker (``minty_shared.django.xero_gate``,
+    2026-12-24), sent again after a 429 when Xero's wait is one ``minty_shared.ratelimit`` allows -
+    short while a person waits, up to a minute inside the publish worker (``ratelimit.patient``). A
+    turn too far off answers as Xero's 429 does, without calling Xero. Raises
     ``requests.RequestException`` when Xero can't be reached."""
-    where = url.split("?", 1)[0].removeprefix(settings.XERO_API_BASE_URL)
-    return ratelimit.call(lambda: getattr(requests, verb)(url, **kwargs), what=f"Xero {verb.upper()} {where}")
+    return xero_gate.send(verb, url, **kwargs)
 
 
 def get(path: str, access_token: str, xero_org_id, *, params=None) -> requests.Response:

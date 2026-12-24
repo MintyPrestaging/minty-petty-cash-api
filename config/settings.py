@@ -48,6 +48,9 @@ MIGRATION_MODULES = {"minty_db": None}
 
 #: The ``service`` on this API's api_error / job_error rows in ui_event (minty_shared.django.ui_events).
 MINTY_UI_EVENT_SERVICE = "petty-cash-api"
+# Every Xero call takes its turn in the organisation's budget shared by all services (minty-shared
+# v0.43 xero_gate; the table xero_rate_budget, minty-db v0.41). Off only in tests.
+MINTY_XERO_GATE = True
 #: ui_event api_error rows (minty_shared.django.ui_events) belong to this module.
 MINTY_UI_EVENT_MODULE = "PETTY_CASH"
 

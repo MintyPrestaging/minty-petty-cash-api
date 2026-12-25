@@ -288,6 +288,35 @@ def test_only_the_newest_failed_row_counts(shop, xero):
     assert [r["text"] for r in _reasons(shop, report)] == ["New reason"]
 
 
+def test_a_reopen_closes_the_last_runs_reasons_until_the_next_publish(shop, xero):
+    # TESTING, 2026-12-24: reopened, fixed and submitted again, the Submitted page still listed the
+    # previous run's reasons (the report stays "failed" until the next publish)
+    now = datetime.now(UTC)
+    report = _failed(shop, [{"text": "Old reason"}], at=now - timedelta(hours=2))
+    _history(report, None, action="reopened", at=now - timedelta(hours=1))
+    _history(report, None, action="submitted", at=now)
+
+    assert _reasons(shop, report) == []
+
+
+def test_a_publish_failing_after_the_reopen_lists_its_own_reasons(shop, xero):
+    now = datetime.now(UTC)
+    report = _failed(shop, [{"text": "Old reason"}], at=now - timedelta(hours=3))
+    _history(report, None, action="reopened", at=now - timedelta(hours=2))
+    _history(report, [{"text": "New reason"}], at=now)
+
+    assert [r["text"] for r in _reasons(shop, report)] == ["New reason"]
+
+
+def test_a_selective_republish_after_a_reopen_still_knows_the_failed_lines(shop, xero):
+    # only the page forgets them: the publish's retry filter still reads the last failed run
+    now = datetime.now(UTC)
+    report = _failed(shop, [{"text": "Old reason"}], at=now - timedelta(hours=2))
+    _history(report, None, action="reopened", at=now - timedelta(hours=1))
+
+    assert [i["text"] for i in pr.latest_reason_items(report)] == ["Old reason"]
+
+
 def test_a_report_that_did_not_fail_has_no_reasons(shop, xero):
     report = make_report(shop.entity, D3, created_by=shop.owner.id, publishing_status="completed")
     _history(report, [{"text": "Old failure"}])

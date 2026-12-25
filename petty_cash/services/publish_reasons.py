@@ -90,9 +90,14 @@ def reason_items(action: str | None, new_value: str | None) -> list[dict]:
     return PublishFailureReason.reason_items_from_history(action, new_value)
 
 
-def latest_reason_items(report: Report) -> list[dict]:
-    """The items of the report's newest failed-publish row (``latest_publish_reason_items``)."""
+def latest_reason_items(report: Report, *, since_reopen: bool = False) -> list[dict]:
+    """The items of the report's newest failed-publish row (``latest_publish_reason_items``).
+    ``since_reopen``: none when the report was reopened after that row - what the page lists
+    (TESTING, 2026-12-24: reopened, fixed and resubmitted, it still listed the old run's reasons).
+    The publish's selective retry reads them without it: the failed lines are still the ones to send."""
     for row in ReportHistory.objects.filter(report_id=report.id).order_by("-created_at"):
+        if since_reopen and row.action == REOPENED:
+            return []
         items = reason_items(row.action, row.new_value)
         if items:
             return items
@@ -283,7 +288,8 @@ def publish_reasons(entity_id, report_ids) -> dict[str, list[dict]]:
         if report.publishing_status != "failed":
             answer[str(report.id)] = []
             continue
-        items = annotate(entity_id, latest_reason_items(report), report_id=report.id, cache=cache)
+        items = annotate(entity_id, latest_reason_items(report, since_reopen=True), report_id=report.id,
+                         cache=cache)
         answer[str(report.id)] = [{"text": r["text"], "resolved": bool(r["resolved"])} for r in items]
     return answer
 

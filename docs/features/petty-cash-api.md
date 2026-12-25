@@ -248,6 +248,11 @@ until then they were asked of Flask's `POST /api/internal/xero/publish-reasons`.
 - **The stored reasons:** the newest `report_history` row with `action = "publish_failed"`. Its
   `new_value` is a JSON list of items `{text, scope, expense_id, deps, ...}`. Older rows hold plain
   strings, or the reason in the action (`publish_failed: ...`).
+- **A reopen closes them for the page (2026-12-25, TESTING: reopened, fixed and resubmitted, the
+  Submitted page still listed the old run's reasons):** `publish_reasons` reads them with
+  `since_reopen=True`, so a `reopened` row newer than the failure means none until the next publish
+  fails again. The publish's selective retry (`_retry_filter`) still reads the last failed run: the
+  failed lines are still the ones it sends.
 - **An expense line's reason** is fixed when every line it names has an ACTIVE contact and an
   account that is not known to be inactive. A removed line counts as fixed; an unknown code is not
   held against the person. A text-only row finds its line by the name in `Expense '<item>'`. Every

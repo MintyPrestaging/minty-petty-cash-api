@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 
 from minty_shared import tokens
+from minty_shared.django.errors import envelope, field_messages, validation_message
 from ninja.errors import AuthenticationError, HttpError
 from ninja.errors import ValidationError as SchemaValidationError
 
@@ -65,11 +66,11 @@ def register_exception_handlers(api):
     @api.exception_handler(SchemaValidationError)
     def on_schema_validation(request, exc):
         # The routes read their bodies by hand to answer with Flask's sentences; a schema error
-        # here means a path or query parameter ninja itself refused.
+        # here means a path or query parameter ninja itself refused. The shared error format
+        # (2026-12-25): one sentence naming the fields, and one per field.
         logger.warning("Schema validation error on %s: %s", request.path, exc.errors)
-        return api.create_response(
-            request, {"error": "Some of those details didn't look right. Mind checking them?"}, status=422
-        )
+        body = envelope(validation_message(exc.errors), field_messages(exc.errors))
+        return api.create_response(request, body, status=422)
 
     @api.exception_handler(HttpError)
     def on_http_error(request, exc: HttpError):

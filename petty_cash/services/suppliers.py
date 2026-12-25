@@ -50,8 +50,11 @@ class SupplierRefused(Exception):
 def _held(entity_id, name: str) -> XeroContactSync | None:
     """The company's supplier of that name (case, spaces and punctuation ignored) on its lists
     (``expenses.company_suppliers``: never one of an organisation it was connected to before), if any -
-    one archived in Xero included, off the picker but still that supplier, never a second one."""
-    return next((c for c in company_suppliers(entity_id) if names.same_name(c.name, name)), None)
+    one archived in Xero included, off the picker but still that supplier, never a second one. The one
+    linked to Xero when there is one, never a copy of its name kept only in Minty (Lazy Sunday,
+    2026-12-24: an organisation change left a copy of every supplier)."""
+    same = [c for c in company_suppliers(entity_id) if names.same_name(c.name, name)]
+    return next((c for c in same if c.xero_contact_id), same[0] if same else None)
 
 
 def _kept_in_minty(entity: Entity, name: str) -> XeroContactSync:

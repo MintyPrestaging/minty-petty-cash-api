@@ -178,6 +178,21 @@ def test_a_name_the_company_has_is_that_supplier_never_a_second(client, connecte
     assert linked.xero_contact_id == "con-cb" and http.sent == []
 
 
+def test_a_name_held_by_a_linked_row_and_a_copy_is_the_linked_row(client, connected, http):
+    """Lazy Sunday (2026-12-24): an organisation change left a copy of the supplier with no Xero id
+    beside the linked row. Adding the name is the linked row - never the copy put in Xero."""
+    copy = XeroContactSync.objects.create(entity_id=connected.entity.id, name="Corner Bakery", source="xero")
+    XeroContactSync.objects.create(entity_id=connected.entity.id, name="Corner Bakery", xero_contact_id="con-cb",
+                                   xero_org_id=ORG, source="xero")
+
+    resp = _post(client, connected, {"name": "Corner Bakery"})
+
+    assert resp.status_code == 201 and resp.json()["id"] == "con-cb"
+    assert http.sent == [] and http.searched == []
+    copy.refresh_from_db()
+    assert copy.xero_contact_id is None
+
+
 def test_live_a_supplier_kept_only_in_minty_is_put_in_xero_too_never_a_second(client, connected, http):
     """C5 (2026-11-20, as onboarding-api's chart): added again while connected, the company's own
     supplier is linked to Xero's contact of its name, else made there - the same row, now in Xero."""

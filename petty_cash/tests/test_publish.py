@@ -14,6 +14,7 @@ worker runs in the test's own thread (``run_publish``); the start's thread is on
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import UTC, datetime
 
@@ -976,6 +977,60 @@ def test_a_reconciled_transaction_minty_changed_fails_saying_unreconcile_it(mapp
     assert (item["expense_id"], item["cause"]) == (str(first.id), "reconciled")
     assert publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"] == old
     assert _created_transactions(xero) == []
+
+
+def _refusal_logs(caplog, level):
+    return [r for r in caplog.records if r.levelno == level and "Xero refused a bank transaction" in r.getMessage()]
+
+
+def test_a_refused_update_xero_already_holds_as_minty_has_it_logs_no_error(mapped, xero, caplog):
+    """dev 2026-12-24 (report 563bafe6): five "Xero refused a bank transaction" ERRORs a publish, yet
+    the summary counted them ok - the read-back found each in Xero as Minty has it. A refusal the
+    read-back settles is not an error: INFO before the read, the outcome after it."""
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    xero.reconcile(publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"])
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="petty-cash-api"):
+        report = _run(mapped, report)
+
+    assert report.publishing_status == "completed"
+    assert _refusal_logs(caplog, logging.ERROR) == []
+    assert any("left alone" in r.getMessage() for r in caplog.records)
+
+
+def test_a_refused_update_that_fails_the_line_logs_one_error_after_the_read(mapped, xero, caplog):
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    xero.reconcile(publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"])
+    ReportExpense.objects.filter(id=first.id).update(amount=12)
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="petty-cash-api"):
+        report = _run(mapped, report)
+
+    assert report.publishing_status == "failed"
+    (error,) = _refusal_logs(caplog, logging.ERROR)
+    reads = [i for i, r in enumerate(caplog.records) if "reading what Xero holds" in r.getMessage()]
+    assert reads and reads[0] < caplog.records.index(error)
+
+
+def test_a_refused_new_transaction_still_logs_an_error(mapped, xero, caplog):
+    report, first, second = _full_day(mapped)
+
+    def refused(method, url, body, real=xero.request):
+        if xero._path(url) == "BankTransactions" and body["bankTransactions"][0]["lineItems"][0][
+                "description"] == "Taxi receipt":
+            return _Response(400, {"Elements": [{"ValidationErrors": [{"Message": "The contact is archived"}]}]})
+        return real(method, url, body)
+
+    xero.request = refused
+    with caplog.at_level(logging.INFO, logger="petty-cash-api"):
+        report = _run(mapped, report)
+
+    assert report.publishing_status == "failed"
+    assert len(_refusal_logs(caplog, logging.ERROR)) == 1
 
 
 @pytest.mark.parametrize("gone", ["deleted", "voided", "404"])

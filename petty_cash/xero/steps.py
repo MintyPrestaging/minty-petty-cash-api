@@ -217,12 +217,13 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
         _module_error(run, label, "could not reach Xero, please try again", meta)
         return False
     if response.status_code != 200:
-        logger.error("Publish: Xero refused a bank transaction (%s): %s %s", label, response.status_code,
-                     (response.text or "")[:500])
         found = None
         if existing_id and response.status_code in (400, 404):
             # Xero won't update it (Dine at Venus 2, 2026-12-23: "not of valid status for
-            # modification" for good): what Xero holds says why
+            # modification" for good): what Xero holds says why. Not an error yet - the read-back
+            # may settle it (dev 2026-12-24: five ERRORs a publish for lines counted ok)
+            logger.info("Publish: Xero would not update transaction %s (%s): %s; reading what Xero holds",
+                        existing_id, label, response.status_code)
             state, found = _read_entry(run, "BankTransactions", existing_id)
             if state == "gone":
                 if not run.recreate_gone:
@@ -239,6 +240,8 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
                 # 2026-12-24)
                 logger.info("Publish: transaction %s is in Xero as Minty has it; %s left alone", existing_id, label)
                 return existing_id
+        logger.error("Publish: Xero refused a bank transaction (%s): %s %s", label, response.status_code,
+                     (response.text or "")[:500])
         why = translate_xero_error(response.status_code, response.text, subject=subject)
         if found and found.get("IsReconciled"):
             why = XERO_RECONCILED

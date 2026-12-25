@@ -129,6 +129,8 @@ def test_the_row_read_is_the_hubs_row(client, shop, monkeypatch):
     from django.db import connection
     from minty_shared import tokens
 
+    if connection.vendor != "postgresql":
+        pytest.skip("the row read is schema-qualified Postgres SQL")
     monkeypatch.setattr(session_rows, "still_open", _REAL_STILL_OPEN)
     key = session_rows.session_key_for("s-real", settings.SECRET_KEY)
     table = f'"{settings.DB_SCHEMA}".django_session'

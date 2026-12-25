@@ -7,7 +7,9 @@ order, and it FAILS CLOSED:
 2. an approved person who still exists - else 401;
    2b. the sign-in behind the token (its ``sid``, Phase 9) has not ended - signed out of Minty, or
    60 minutes without activity - else 401, which the app answers by handing the person over again.
-   ``minty_shared.tokens.session_alive`` asks minty-accounts-api at most once a minute per sid,
+   ``minty_shared.tokens.session_alive`` asks minty-accounts-api at most once a minute per sid
+   (and, minty-shared-py v0.45, reads the sign-in's ``django_session`` row on every call, so a
+   sign-out ends the token at once - the user, 2026-12-25),
    and the ask keeps the sign-in alive (so every call here is activity). A token with no ``sid``
    (minted before Phase 9) passes until it expires. A sign-in that has ended - whether the token
    is still valid or has run out too - adds ``"reason": "session_expired"`` to the 401
@@ -37,6 +39,7 @@ from django.conf import settings
 from minty_db.enums import EntityStatus, ModuleCode
 from minty_db.models import Entity, User, UserEntity
 from minty_shared import logctx, tokens
+from minty_shared.django import sessions as session_rows
 from ninja.security import HttpBearer
 
 from core import entitlements
@@ -117,7 +120,7 @@ class PettyCashBearerAuth(HttpBearer):
             # Ran out AND its sign-in has ended (the usual case after 60 idle minutes): the 401
             # says so, and the app shows "Your session has expired" instead of renewing.
             if isinstance(exc, jwt.ExpiredSignatureError) and tokens.session_ended(
-                token, settings.ACCOUNTS_API_URL, settings.SECRET_KEY
+                token, settings.ACCOUNTS_API_URL, settings.SECRET_KEY, still_open=session_rows.still_open
             ):
                 tokens.mark_session_ended(request)
             return None
@@ -127,7 +130,9 @@ class PettyCashBearerAuth(HttpBearer):
         user = User.objects.filter(id=user_id).first()
         if user is None or not user.approved:
             return None
-        if not tokens.session_alive(claims.get("sid"), settings.ACCOUNTS_API_URL, settings.SECRET_KEY):
+        if not tokens.session_alive(
+            claims.get("sid"), settings.ACCOUNTS_API_URL, settings.SECRET_KEY, still_open=session_rows.still_open
+        ):
             logger.info("Petty Cash API: token refused (its sign-in has ended)")
             tokens.mark_session_ended(request)
             return None

@@ -9,8 +9,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from minty_db.enums import EntityRole, EntityStatus, SystemRole
 from minty_db.models import EntityModuleSubscription
+from minty_shared.django import sessions as session_rows
 
 from petty_cash.tests.conftest import HUB, WEB, headers, make_entity, make_user, url
+
+_REAL_STILL_OPEN = session_rows.still_open  # before the hub_sessions plugin stands in for it
 
 pytestmark = pytest.mark.django_db
 
@@ -108,6 +111,37 @@ def test_someone_who_owes_the_terms_is_refused_with_a_403_until_they_accept(clie
     assert resp["Access-Control-Allow-Origin"] == WEB
     hub_sessions.accept_terms("s1")
     assert _get(client, shop.entity.id, headers(shop.owner.id, sid="s1")).status_code == 200
+
+
+def test_a_sign_out_ends_the_token_at_once(client, shop, hub_sessions):
+    """The user, 2026-12-25 (minty-shared-py v0.45): the gate remembers "alive" for a minute, but
+    the sign-in's row is read on every call, so a sign-out ends the token at once."""
+    assert _get(client, shop.entity.id, headers(shop.owner.id, sid="s1")).status_code == 200
+    hub_sessions.end("s1")  # signed out: the row is gone
+    resp = _get(client, shop.entity.id, headers(shop.owner.id, sid="s1"))
+    assert resp.status_code == 401 and resp.json()["reason"] == "session_expired"
+    assert hub_sessions.calls == ["s1"]  # no second touch: the row said so
+
+
+def test_the_row_read_is_the_hubs_row(client, shop, monkeypatch):
+    """The real read (no fake): a ``django_session`` row keyed as accounts-api keys it."""
+    from django.conf import settings
+    from django.db import connection
+    from minty_shared import tokens
+
+    monkeypatch.setattr(session_rows, "still_open", _REAL_STILL_OPEN)
+    key = session_rows.session_key_for("s-real", settings.SECRET_KEY)
+    table = f'"{settings.DB_SCHEMA}".django_session'
+    with connection.cursor() as cur:  # Django's own table (accounts-api's ``migrate sessions``), rolled back
+        cur.execute(f"CREATE TABLE IF NOT EXISTS {table} (session_key varchar(40) PRIMARY KEY, "
+                    "session_data text NOT NULL, expire_date timestamptz NOT NULL)")
+        cur.execute(f"INSERT INTO {table} (session_key, session_data, expire_date) VALUES (%s, '', %s)",
+                    [key, datetime.now(UTC) + timedelta(hours=1)])
+    assert _get(client, shop.entity.id, headers(shop.owner.id, sid="s-real")).status_code == 200
+    with connection.cursor() as cur:
+        cur.execute(f"DELETE FROM {table} WHERE session_key = %s", [key])
+    assert _get(client, shop.entity.id, headers(shop.owner.id, sid="s-real")).status_code == 401
+    tokens.SESSIONS.forget()
 
 
 def test_an_expired_token_whose_sign_in_has_ended_says_so(client, shop, hub_sessions):

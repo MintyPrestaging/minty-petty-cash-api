@@ -341,10 +341,14 @@ def _minty_options(entity_id) -> dict[str, list[dict]]:
 
 
 def _contact_options(entity_id) -> list[dict]:
-    """The company's active contacts, named by ``public_id`` (the expense screens' naming)."""
+    """The company's active contacts, named by ``public_id`` (the expense screens' naming) - with any the
+    settings name now, so a contact set on a copy still shows and saves until the copy is merged."""
     from petty_cash.services.expenses import public_id, suppliers
 
-    return [{"id": public_id(c), "name": c.name, "row": c.id} for c in suppliers(entity_id)]
+    current = EntityPettycashSettings.objects.filter(entity_id=entity_id).values(
+        "cash_sale_contact_id", "director_contact_id", "discrepancy_contact_id").first() or {}
+    keep = {v for v in current.values() if v}
+    return [{"id": public_id(c), "name": c.name, "row": c.id} for c in suppliers(entity_id, keep=keep)]
 
 
 def minty_read(entity_id) -> list[dict]:

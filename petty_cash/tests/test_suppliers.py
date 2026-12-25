@@ -321,6 +321,39 @@ def test_a_contact_archived_in_xero_is_off_the_picker_but_a_line_on_it_still_sav
     assert set(suppliers(entity_id)) == {locks, open_one}
 
 
+def test_the_picker_lists_the_linked_row_of_a_name_never_a_copy(connected):
+    """Lazy Sunday (2026-12-24; TESTING 2026-12-25: the line picker showed both "Telus" rows): an
+    organisation change left a copy of each supplier with no Xero id beside the linked row. The picker,
+    the reader and Settings list the linked one only; a supplier kept only in Minty with no twin stays."""
+    from petty_cash.services.expenses import suppliers
+
+    entity_id = connected.entity.id
+    copy = XeroContactSync.objects.create(entity_id=entity_id, name="Telus", source="xero")
+    linked = XeroContactSync.objects.create(entity_id=entity_id, name="TELUS ", xero_contact_id="con-telus",
+                                            xero_org_id=ORG, source="xero")
+    own = XeroContactSync.objects.create(entity_id=entity_id, name="Own Ltd", source="user")
+
+    assert list(suppliers(entity_id)) == [own, linked]
+    assert copy not in suppliers(entity_id)
+
+
+def test_a_petty_cash_contact_on_a_copy_is_still_offered_in_settings(connected):
+    """Until the cleanup merges it, a Petty Cash Settings contact set on a copy stays among the options,
+    so the setting shows and saves as it is."""
+    from minty_db.models import EntityPettycashSettings
+
+    from petty_cash.services.xero_cards import _contact_options
+
+    entity_id = connected.entity.id
+    copy = XeroContactSync.objects.create(entity_id=entity_id, name="Shop Manager", source="xero")
+    linked = XeroContactSync.objects.create(entity_id=entity_id, name="Shop Manager", xero_contact_id="con-sm",
+                                            xero_org_id=ORG, source="xero")
+    EntityPettycashSettings.objects.update_or_create(entity_id=entity_id, defaults={"director_contact_id": copy.id})
+
+    rows = {o["row"] for o in _contact_options(entity_id)}
+    assert {copy.id, linked.id} <= rows
+
+
 def test_adding_a_name_archived_in_xero_is_that_supplier_never_a_second(client, connected, http):
     """Off the picker, the name is still the company's: "+ Add" with it answers the same row and asks
     Xero nothing; its publish says it is archived in Xero (the user, 2026-12-11)."""

@@ -34,7 +34,7 @@ from minty_db.models import (
     XeroContact,
     XeroContactSync,
 )
-from minty_shared import fx, images
+from minty_shared import fx, images, names
 from minty_shared.django import ai_allowance
 
 from petty_cash.files import storage
@@ -141,16 +141,22 @@ def picker_accounts(entity_id) -> list[AccountInfo]:
     return picked
 
 
-def suppliers(entity_id):
+def suppliers(entity_id, keep=()) -> list[XeroContactSync]:
     """The company's active suppliers, A to Z - the only ones a line can pick. Archived and merged
     ones are off every picker (owner, 2026-11-12: a deleted contact leaves the lists). As Payment
     Request's list (the user, 2026-11-23): with a Xero organisation, its contacts and those with no
     organisation recorded (made in Minty, or older rows) - never one of an organisation the company
-    was connected to before; with none, every contact. Never one archived in Xero."""
+    was connected to before; with none, every contact. Never one archived in Xero. Of several of one
+    name, the one linked to Xero, never a copy kept only in Minty (Lazy Sunday, 2026-12-24: an
+    organisation change left a copy of each supplier; TESTING 2026-12-25 saw both in the picker).
+    ``keep``: rows listed whatever their name (a Petty Cash Settings contact set on a copy)."""
     archived_in_xero = XeroContact.objects.filter(entity_id=entity_id, xero_guid=OuterRef("xero_contact_id"),
                                                   xero_org_id=OuterRef("xero_org_id"), status="ARCHIVED")
     # archived in Xero (accounts-api's sync notes it on the copy): off the picker (TESTING, 2026-12-24)
-    return company_suppliers(entity_id).exclude(Exists(archived_in_xero))
+    rows = list(company_suppliers(entity_id).exclude(Exists(archived_in_xero)))
+    linked = {names.name_key(r.name) for r in rows if r.xero_contact_id}
+    return [r for r in rows
+            if r.xero_contact_id or r.id in keep or not (key := names.name_key(r.name)) or key not in linked]
 
 
 def company_suppliers(entity_id):

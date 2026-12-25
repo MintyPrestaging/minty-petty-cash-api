@@ -162,7 +162,7 @@ def test_a_future_day_is_refused(client, shop):
 
     assert resp.status_code == 409
     assert resp.json()["error"] == (
-        f"Transaction date cannot be in the future. You can only create reports for dates up to {TODAY}."
+        f"Transaction date cannot be in the future. You can only create reports for dates up to {TODAY:%d %b %Y}."
     )
 
 

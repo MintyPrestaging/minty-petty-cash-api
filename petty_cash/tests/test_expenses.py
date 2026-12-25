@@ -891,3 +891,52 @@ def test_an_old_line_on_a_shared_xero_account_keeps_its_own_account(client, shop
 
     assert resp.status_code == 200, resp.content
     assert ReportExpense.objects.get(id=line.id).account_id == second.id
+
+
+# ---- the account picker: archived in Xero left out, in code order (2026-12-25) ------------------------
+
+
+def _ticked(shop, guid, code, name, status="ACTIVE"):
+    row = AccountInfo.objects.create(entity_id=shop.entity.id, xero_account_id=guid, xero_code=code,
+                                     name=name, type="EXPENSE", status=status)
+    EntityAccountXero.objects.create(account_id=row.id, name=name, type="EXPENSE", is_active=True)
+    return row
+
+
+def test_an_account_archived_in_xero_is_off_the_picker_but_a_line_on_it_still_saves(client, shop, lists, s3):
+    """accounts-api's sync marks an account Xero archived ``ARCHIVED`` on ``account_info`` (kept: lines
+    use it) and on its Xero copy; the picker offered it still (TESTING 2026-12-24, Retest 1: archived
+    433 stayed offered). Off the picker now, as a supplier archived in Xero is; a line already on it
+    still saves - its publish says it is archived."""
+    from minty_db.models import Entity, XeroAccount
+
+    org = "0e5c0f2a-0000-4000-8000-0000000000aa"
+    Entity.objects.filter(id=shop.entity.id).update(xero_org_id=org)
+    archived = _ticked(shop, "acc-0433", "433", "Insurance", status="ARCHIVED")
+    _ticked(shop, "acc-0429", "429", "General Expenses")
+    XeroAccount.objects.create(entity_id=shop.entity.id, xero_org_id=org, xero_guid="acc-0429",
+                               name="General Expenses", code="429", xero_type="EXPENSE", status="ARCHIVED")
+    draft = _draft(shop)
+
+    offered = [a["id"] for a in _get(client, shop).json()["accounts"]]
+    assert offered == ["acc-0001"]
+
+    line, _ = _line(shop, draft, s3)
+    ReportExpense.objects.filter(id=line.id).update(account_id=archived.id)
+    resp = _edit(client, shop, line.id, amount="20.00", account_id="acc-0433")
+    assert resp.status_code == 200, resp.content
+    assert ReportExpense.objects.get(id=line.id).account_id == archived.id
+
+
+def test_the_picker_lists_accounts_in_code_order_then_those_with_no_code_by_name(client, shop, lists, s3):
+    """As Petty Cash Settings lists them (``ORDER BY xero_code``); was the order they were made."""
+    _ticked(shop, "acc-0610", "610", "Rent")
+    _ticked(shop, "acc-0300", "300", "Bank Fees")
+    _ticked(shop, "acc-none-b", None, "Zebra Crossing")
+    _ticked(shop, "acc-none-a", None, "apple Stand")
+    _draft(shop)
+
+    accounts = _get(client, shop).json()["accounts"]
+    assert [(a["code"], a["name"]) for a in accounts] == [
+        ("300", "Bank Fees"), ("400", "Advertising"), ("610", "Rent"),
+        ("", "apple Stand"), ("", "Zebra Crossing")]

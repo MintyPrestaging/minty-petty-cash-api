@@ -51,6 +51,7 @@ from minty_db.models import (
     ReportHistory,
     XeroAccount,
     XeroContactSync,
+    XeroReportSync,
 )
 from minty_shared import logctx, ratelimit
 from minty_shared.django import xero_gate
@@ -366,7 +367,10 @@ def start_publish(entity_id, report: Report, person, republish_all: bool = False
             listed = "\n".join(f"• Expense '{e['expense']}' - {e['account']}" for e in errors)
             message = (f"These lines are on Xero system accounts, which can't take an expense:\n{listed}\n\n"
                        "Choose another account for each, then publish again.")
-        raise PublishRefused(message, 400)
+        # the page shows these as a pop-up, one line each (2026-12-25: a fading toast lost the breaks)
+        raise PublishRefused(message, 400, extra={
+            "code": "system_account",
+            "lines": [{"expense": e["expense"], "account": e["account"]} for e in errors]})
     mismatch = currency_mismatch(entity_id, token.access_token, str(token.xero_org_id or entity.xero_org_id))
     if mismatch:
         raise PublishRefused(mismatch, 409)
@@ -456,6 +460,9 @@ def _finish(report_id, user_id, result: dict) -> None:
                            "partly published" if result.get("succeeded") else "not published",
                            result.get("succeeded", 0), result.get("failed"), result.get("reasons"))
         report.save()
+        # The record's row says how the run ended, as publishing_status does (TESTING, 2026-12-24:
+        # it stayed "completed" after a failed run). A report with nothing in Xero has no row to mark.
+        XeroReportSync.objects.filter(report_id=report.id).update(sync_status=report.publishing_status)
 
 
 #: The job_error rows of a publish (ui_event, 2026-12-22): errors readable from the database alone.

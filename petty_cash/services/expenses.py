@@ -31,6 +31,7 @@ from minty_db.models import (
     Report,
     ReportExpense,
     ReportExpenseAttachment,
+    XeroAccount,
     XeroContact,
     XeroContactSync,
 )
@@ -130,15 +131,21 @@ def find_account(entity_id, value, keep_id=None) -> AccountInfo | None:
 
 def picker_accounts(entity_id) -> list[AccountInfo]:
     """``expense_accounts`` as the pickers offer them: each Xero account once, as its main - the
-    oldest of the accounts sharing it (the owner, 2026-12-09); Minty's own accounts each."""
+    oldest of the accounts sharing it (the owner, 2026-12-09); Minty's own accounts each. Never one
+    archived in Xero (TESTING, 2026-12-25: a line already on it still saves, ``find_account``). In
+    code order as Petty Cash Settings, then those with no code A to Z."""
+    org = Entity.objects.filter(id=entity_id).values_list("xero_org_id", flat=True).first()
+    archived_in_xero = XeroAccount.objects.filter(entity_id=entity_id, xero_org_id=org or "",
+                                                  xero_guid=OuterRef("xero_account_id"), status="ARCHIVED")
+    rows = expense_accounts(entity_id).exclude(status="ARCHIVED").exclude(Exists(archived_in_xero))
     seen: set = set()
     picked = []
-    for row in expense_accounts(entity_id).order_by("created_at", "id"):
+    for row in rows.order_by("created_at", "id"):
         key = public_id(row)
         if key not in seen:
             seen.add(key)
             picked.append(row)
-    return picked
+    return sorted(picked, key=lambda a: (not a.xero_code, a.xero_code or "", (a.name or "").lower()))
 
 
 def suppliers(entity_id, keep=()) -> list[XeroContactSync]:

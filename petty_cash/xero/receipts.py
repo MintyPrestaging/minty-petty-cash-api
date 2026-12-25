@@ -175,10 +175,21 @@ def attach_receipt(run, line, transaction_id: str) -> bool | None:
     existing = _associations(run, transaction_id)
     if existing is not None and _already_attached(existing, name, data):
         logger.info("Publish: the receipt on %s is unchanged", transaction_id)
+        _remember_file(line, existing[0]["FileId"])
         return True
     file_id = _upload(run, name, data, content_type)
     if not file_id or not _associate(run, file_id, transaction_id):
         return False
     _delete(run, [a["FileId"] for a in (existing or []) if a["FileId"] != file_id])
+    _remember_file(line, file_id)
     logger.info("Publish: receipt attached to %s (file %s)", transaction_id, file_id)
     return True
+
+
+def _remember_file(line, file_id: str) -> None:
+    """Xero's id for the line's first receipt on its row (``xero_attachment_id``; TESTING, 2026-12-24:
+    never written). Only the first receipt is sent, so the line's other rows keep theirs empty."""
+    row = (ReportExpenseAttachment.objects.filter(report_expense_id=line.id).order_by("sort_order")
+           .values_list("id", flat=True).first())
+    if row is not None:
+        ReportExpenseAttachment.objects.filter(id=row).update(xero_attachment_id=str(file_id)[:36])

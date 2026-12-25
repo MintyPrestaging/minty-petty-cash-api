@@ -256,7 +256,7 @@ def _sequence_error(entity_id, day, today_) -> str | None:
     if last is not None:
         expected = last.transaction_date + timedelta(days=1)
         if expected > today_:
-            return f"Transaction date cannot be in the future. You can only create reports for dates up to {today_}."
+            return f"Transaction date cannot be in the future. You can only create reports for dates up to {today_:%d %b %Y}."
         if day != expected:
             return (
                 f"Reports go one day at a time - this one needs to be {expected}, "

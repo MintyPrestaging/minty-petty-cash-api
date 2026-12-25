@@ -175,7 +175,7 @@ def future_date_error(day, today_) -> str | None:
     if day and day > today_:
         return (
             "Transaction date cannot be in the future. You can only create "
-            f"reports for dates up to {today_}."
+            f"reports for dates up to {today_:%d %b %Y}."
         )
     return None
 

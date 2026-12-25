@@ -35,6 +35,7 @@ from minty_db.models import (
     UiEvent,
     UserEntity,
     XeroContactSync,
+    XeroReportSync,
 )
 
 from core.xero_tokens import XeroToken, XeroTokenUnavailable
@@ -483,7 +484,8 @@ def test_a_system_account_line_is_refused_naming_the_line_and_the_account(client
     resp = _publish(client, mapped, report.id)
     assert (resp.status_code, resp.json()) == (400, {"error": (
         f"Expense 'Rounding receipt' is on {code} Account {code}, a Xero system account that can't take an "
-        "expense. Choose another account for it, then publish again.")})
+        "expense. Choose another account for it, then publish again."), "code": "system_account",
+        "lines": [{"expense": "Rounding receipt", "account": f"{code} Account {code}"}]})
     assert threads == [] and [c for c in xero.calls if c[0] != "GET"] == []
 
 
@@ -499,6 +501,10 @@ def test_several_system_account_lines_are_listed_one_a_line(client, mapped, xero
         "• Expense 'Rounding receipt' - 497 Account 497\n"
         "• Expense 'FX receipt' - 499 Account 499\n\n"
         "Choose another account for each, then publish again.")
+    # the page draws them as a pop-up's list, one a line (2026-12-25: a toast lost the line breaks)
+    assert resp.json()["code"] == "system_account"
+    assert resp.json()["lines"] == [{"expense": "Rounding receipt", "account": "497 Account 497"},
+                                    {"expense": "FX receipt", "account": "499 Account 499"}]
 
 
 def test_a_disconnected_company_is_never_re_connected_and_asked_to_reconnect(client, mapped, xero, threads):
@@ -825,6 +831,43 @@ def test_a_refused_line_fails_the_publish_with_its_reason_and_the_rest_is_record
                               "error_class": "PublishIncomplete", "error_code": "XERO_PUBLISH_FAILED",
                               "error_message": "<n> failed, <n> published", "entity_id": mapped.entity.id,
                               "user_id": mapped.owner.id}]
+
+
+def _sync_status(report):
+    return XeroReportSync.objects.filter(report_id=report.id).values_list("sync_status", flat=True).first()
+
+
+def test_the_sync_row_says_failed_after_a_failed_run_and_completed_after_a_full_one(mapped, xero, monkeypatch):
+    """``xero_report_sync.sync_status`` follows the run's end, as ``publishing_status`` does (TESTING,
+    2026-12-24: it stayed "completed" for a failed report, and a later run failing outright left it)."""
+    report, *_ = _full_day(mapped)
+    _run(mapped, report)
+    assert _sync_status(report) == "completed"
+
+    token, down = pub.xero_token, {"yes": True}
+
+    def refused(entity_id):
+        if down["yes"]:
+            raise XeroTokenUnavailable(reconnect=True)
+        return token(entity_id)
+
+    monkeypatch.setattr(pub, "xero_token", refused)
+    assert _run(mapped, report, prior="completed").publishing_status == "failed"
+    assert _sync_status(report) == "failed"
+
+    down["yes"] = False
+    assert _run(mapped, report, prior="failed", republish_all=True).publishing_status == "completed"
+    assert _sync_status(report) == "completed"
+
+
+def test_a_report_never_in_xero_gets_no_sync_row_from_a_failed_run(mapped, xero, monkeypatch):
+    def refused(entity_id):
+        raise XeroTokenUnavailable(reconnect=False)
+
+    monkeypatch.setattr(pub, "xero_token", refused)
+    report = _run(mapped, _report(mapped, bank_deposit=10))
+    assert report.publishing_status == "failed"
+    assert not XeroReportSync.objects.filter(report_id=report.id).exists()
 
 
 def test_a_selective_re_publish_retries_only_what_failed(mapped, xero):
@@ -1210,6 +1253,36 @@ def test_an_unchanged_receipt_is_left_alone_and_a_changed_one_replaced_after(map
     _run(mapped, report)
     order = [(m, p) for m, p, _ in xero.calls if p.startswith("Files")]
     assert order[0] == ("POST", "Files") and order[-1] == ("DELETE", "Files/file-old")
+
+
+def test_the_receipt_row_keeps_xero_s_file_id(mapped, xero):
+    """``report_expense_attachment.xero_attachment_id``: the file Xero holds for the line's first
+    receipt - the one sent, the one left as it was, then its replacement (TESTING, 2026-12-24: never
+    written). A second receipt on the line isn't sent, so its row stays empty."""
+    report = _report(mapped, expense_total=10)
+    line = _line(mapped, report, "Coffee", 10, receipt="r/coffee.png")
+    extra = Attachment.objects.create(id=uuid.uuid4(), original_name="r2.png", stored_name="r2.png",
+                                      file_path="r/coffee-2.png", file_extension="png")
+    ReportExpenseAttachment.objects.create(report_expense_id=line.id, attachment_id=extra.id, sort_order=5,
+                                           xero_attachment_id="")
+
+    def ids():
+        return list(ReportExpenseAttachment.objects.filter(report_expense_id=line.id).order_by("sort_order")
+                    .values_list("xero_attachment_id", flat=True))
+
+    _run(mapped, report)
+    first = ids()[0]
+    assert first.startswith("file") and ids()[1] == ""
+
+    transaction_id = next(iter(publish_record.load_record(report.id)["objects"]["expenses"].values()))["id"]
+    xero.attached[transaction_id] = [{"FileId": "file-held", "Name": "COFFEE_RECEIPT.png",
+                                      "Size": len(b"receipt-bytes")}]
+    _run(mapped, report)
+    assert ids() == ["file-held", ""]
+
+    xero.attached[transaction_id] = [{"FileId": "file-held", "Name": "COFFEE_RECEIPT.png", "Size": 1}]
+    _run(mapped, report)
+    assert ids()[0] not in ("", "file-held", first) and ids()[1] == ""
 
 
 def test_a_supplier_xero_lost_is_made_again_on_the_same_row(mapped, xero):

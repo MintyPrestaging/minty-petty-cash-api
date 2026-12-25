@@ -240,6 +240,18 @@ def test_reopening_makes_the_latest_report_a_draft_from_opening(client, shop, no
     assert _stock(shop) == {}  # no submitted report left: the stock falls back
 
 
+def test_a_reopen_is_written_to_the_reports_history(client, shop, notes):
+    """The report's History lists who reopened it (the 2026-12-21 check): a row beside the submit's."""
+    report = _submitted(client, shop, notes)
+
+    assert _post(client, shop, report.id, "/reopen").status_code == 200
+
+    rows = list(ReportHistory.objects.filter(report_id=report.id).order_by("created_at")
+                .values_list("action", "user_id", "old_value", "new_value"))
+    assert rows[-2:] == [("submitted", shop.owner.id, "draft", "submitted"),
+                         ("reopened", shop.owner.id, "submitted", "draft")]
+
+
 def test_a_report_in_xero_reopens_and_keeps_its_xero_markers(client, shop, notes):
     report = _submitted(client, shop, notes)
     _set(report, xero_integrated=True, publishing_status="completed")

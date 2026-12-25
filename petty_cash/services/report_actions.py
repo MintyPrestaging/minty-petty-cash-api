@@ -35,7 +35,7 @@ from minty_db.models import (
 from core.policy import Permission, can_delete_report, can_edit_report, has_permission
 from petty_cash.files import storage
 from petty_cash.services.denominations import refresh_cash_stock
-from petty_cash.services.reports import is_stale_draft
+from petty_cash.services.reports import is_stale_draft, log_history
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -86,10 +86,13 @@ def reopen_report(report: Report, user) -> Report:
                                       409)
         if newer_exists(locked):
             raise ReportActionRefused(NEWER_REOPEN, 400)
+        was = str(locked.status)
         locked.status = ReportStatus.DRAFT
         locked.current_section = "opening"
         locked.completed_sections = list(REOPEN_DONE)
         locked.save(update_fields=["status", "current_section", "completed_sections"])
+        # who reopened it, for the report's History (2026-12-21)
+        log_history(locked, user, action="reopened", field_changed="status", old_value=was, new_value="draft")
         refresh_cash_stock(locked.entity_id)
     logger.info("Report %s reopened as a draft (was_published=%s)", locked.id, bool(locked.xero_integrated))
     return locked

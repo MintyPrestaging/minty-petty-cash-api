@@ -155,9 +155,30 @@ def test_a_customer_reads_the_team_in_the_publish_history_as_minty_support(clien
     customer = client.get(path, headers=headers(shop.owner.id))
     team = client.get(path, headers=headers(ann.id))
 
-    assert [h["user_name"] for h in customer.json()["history"]] == [SUPPORT]
+    published = [h for h in customer.json()["history"] if h["action"] == "published"]
+    assert [h["user_name"] for h in published] == [SUPPORT]
     _no_team_address(customer)
-    assert [h["user_name"] for h in team.json()["history"]] == ["Ann Staff"]
+    assert [h["user_name"] for h in team.json()["history"] if h["action"] == "published"] == ["Ann Staff"]
+
+
+def test_a_customer_reads_the_team_as_minty_support_on_submits_and_edits(client, shop, ann):
+    """The History's submits and edits name people as its publishes do (2026-12-21): a submit with no
+    row of its own reads ``created_by`` off the report, under the same rule."""
+    report = make_report(shop.entity, D3, created_by=ann.id, submitted_at=datetime(2026, 10, 13, 2, 0, tzinfo=UTC))
+    edit = ReportHistory.objects.create(
+        id=uuid.uuid4(), report_id=report.id, user_id=ann.id, action="updated",
+        field_changed="discrepancy_reason", old_value="", new_value="x",
+    )
+    ReportHistory.objects.filter(id=edit.id).update(created_at=datetime(2026, 10, 13, 3, 0, tzinfo=UTC))
+    path = url(shop.entity.id, f"/reports/{report.id}/history")
+
+    customer = client.get(path, headers=headers(shop.owner.id))
+    team = client.get(path, headers=headers(ann.id))
+
+    assert [(h["action"], h["user_name"]) for h in customer.json()["history"]] == [
+        ("edited", SUPPORT), ("submitted", SUPPORT)]
+    _no_team_address(customer)
+    assert [h["user_name"] for h in team.json()["history"]] == ["Ann Staff", "Ann Staff"]
 
 
 # --- the Daily Report, the outcome and the share link -----------------------------------------------------
@@ -315,7 +336,7 @@ def test_a_team_subscriber_is_named_in_the_publish_history(client, shop, ann_sub
         url(shop.entity.id, f"/reports/{report.id}/history"), headers=headers(shop.owner.id)
     )
 
-    assert sorted(h["user_name"] for h in resp.json()["history"]) == ["Ann Staff", SUPPORT]
+    assert sorted(h["user_name"] for h in resp.json()["history"] if h["action"] == "published") == ["Ann Staff", SUPPORT]
 
 
 def test_a_team_subscriber_is_named_on_the_daily_report_outcome_and_share_link(

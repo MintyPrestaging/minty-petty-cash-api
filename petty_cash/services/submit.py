@@ -27,7 +27,7 @@ from petty_cash.days import today
 from petty_cash.money import cents
 from petty_cash.services.cash import NEGATIVE, difference, expected_cash
 from petty_cash.services.denominations import refresh_cash_stock
-from petty_cash.services.reports import future_date_error, last_submitted, till_total
+from petty_cash.services.reports import future_date_error, last_submitted, log_history, till_total
 from petty_cash.services.sales import cash_sales_from_detail
 
 logger = logging.getLogger("petty-cash-api")
@@ -118,6 +118,9 @@ def submit_report(report: Report, user) -> Report:
         locked.xero_integrated = False
         locked.submitted_at = now
         locked.save()
+        # who submitted, for the report's History (2026-12-21): created_by is overwritten by a resubmit
+        log_history(locked, user, action="submitted", field_changed="status", old_value="draft",
+                    new_value="submitted")
         refresh_cash_stock(locked.entity_id)
     logger.info("Report %s submitted: closing %s", locked.id, locked.closing_balance)
     return locked

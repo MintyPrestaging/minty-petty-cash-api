@@ -357,6 +357,25 @@ def test_an_updated_row_says_what_changed_since_its_publish(client, shop, flask)
     assert rows[str(clean.id)]["changes"] is None  # not Updated: no (i)
 
 
+def test_a_reopen_and_a_resubmit_are_not_changes(client, shop, flask):
+    """The Updated badge's (i) lists what changed, not the reopen and submit around it (2026-12-21)."""
+    from datetime import datetime
+
+    published_at = datetime(2026, 10, 13, 10, 0, tzinfo=UTC)
+    edited = _older(shop, days_back=0, xero_integrated=False, publishing_status="completed",
+                    published_at=published_at)
+    for minutes, action, field, new in ((1, "reopened", "status", "draft"),
+                                        (2, "added", "cash_count", "Cash Count: HKD 1,000.00"),
+                                        (3, "submitted", "status", "submitted")):
+        row = ReportHistory.objects.create(id=uuid.uuid4(), report_id=edited.id, user_id=shop.owner.id,
+                                           action=action, field_changed=field, new_value=new)
+        ReportHistory.objects.filter(id=row.id).update(created_at=published_at + timedelta(minutes=minutes))
+
+    changes = _get(client, shop).json()["reports"][0]["changes"]
+
+    assert [c["text"] for c in changes["items"]] == ["Cash Count: HKD 1,000.00"] and changes["more"] == 0
+
+
 def test_the_deposit_correction_reads_as_a_sentence(client, shop, flask):
     from datetime import datetime
 

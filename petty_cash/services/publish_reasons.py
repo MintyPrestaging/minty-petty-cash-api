@@ -21,7 +21,8 @@ Each item is re-checked against the current state:
 A check that fails never breaks the list. The reason then reads unresolved.
 
 ``publish_history`` is the report's History (owner's H1, 2026-11-19; ``GET /reports/{id}/history``):
-every publish attempt, newest first, with who and when. Only its newest failed attempt is re-checked,
+every publish attempt, newest first, with who and when - and since the 2026-12-21 check its submits,
+reopens and edits beside them. Only its newest failed attempt is re-checked,
 and only while the report is still failed, so one read asks Xero about one attempt at most.
 """
 
@@ -33,17 +34,20 @@ import re
 import requests
 from django.conf import settings
 from django.db.models import Q
+from minty_db.enums import ReportStatus
 from minty_db.models import (
     AccountInfo,
     Report,
     ReportExpense,
     ReportHistory,
+    User,
     XeroContactSync,
 )
 
 from core.xero_tokens import XeroTokenUnavailable, xero_token
 from petty_cash.days import entity_zone, local
-from petty_cash.people import OLD_SITE_PUBLISHER, entity_subscriber, shown_name
+from petty_cash.people import NAME_FIELDS, OLD_SITE_PUBLISHER, entity_subscriber, shown_name
+from petty_cash.services.history import change_text
 from petty_cash.services.xero_settings import account_for_role, contact_for_role
 from petty_cash.xero import client
 from petty_cash.xero.errors import PublishFailureReason
@@ -67,6 +71,14 @@ _EXPENSE_TEXT_RE = re.compile(r"^Expense '(.+?)'")
 PUBLISHED = "published"
 PUBLISH_FAILED = PublishFailureReason.HISTORY_ACTION_LABEL
 _OLD_FAILED_PREFIX = f"{PUBLISH_FAILED}:"
+#: The History's other entries (2026-12-21): a submit, a reopen (rows of their own) and an edit.
+SUBMITTED = "submitted"
+REOPENED = "reopened"
+EDITED = "edited"
+#: The ``updated`` rows that edit a submitted report: Edit Details (and ``expense_<id>``, an expense
+#: line's details) and the deposit corrected from the next day. The wizard's own saves (``expense``,
+#: ``opening_entry``, ``sales_entry``, ``bank_deposit``, ``cash_count``) are not listed.
+EDIT_FIELDS = ("discrepancy_reason", "cash_addition_type", "deposit_correction", "xero_deposit")
 
 
 
@@ -276,28 +288,64 @@ def publish_reasons(entity_id, report_ids) -> dict[str, list[dict]]:
     return answer
 
 
-def _attempts(report_id):
-    """The report's publish attempts with their people, newest first - one query."""
+def _entries(report_id):
+    """The report's History rows with their people, newest first - one query: the publish attempts,
+    the submits and reopens, and the edits made to it while submitted (``EDIT_FIELDS``)."""
+    edits = Q(action="updated") & (Q(field_changed__in=EDIT_FIELDS) | Q(field_changed__startswith="expense_"))
     return (ReportHistory.objects.select_related("user")
             .filter(report_id=report_id)
-            .filter(Q(action__in=(PUBLISHED, PUBLISH_FAILED)) | Q(action__startswith=_OLD_FAILED_PREFIX))
+            .filter(Q(action__in=(PUBLISHED, PUBLISH_FAILED, SUBMITTED, REOPENED))
+                    | Q(action__startswith=_OLD_FAILED_PREFIX) | edits)
             .order_by("-created_at", "-id"))
+
+
+def _action(row) -> str:
+    """The entry's action: an attempt's, a submit's or a reopen's own, else an edit."""
+    if row.action in (PUBLISHED, SUBMITTED, REOPENED):
+        return row.action
+    if row.action == PUBLISH_FAILED or row.action.startswith(_OLD_FAILED_PREFIX):
+        return PUBLISH_FAILED
+    return EDITED
+
+
+def _submit_from_report(report: Report, zone, viewer, subscriber) -> dict | None:
+    """A report submitted before submits were written to its history has one submit all the same:
+    by ``created_by``, at ``submitted_at`` - else ``created_at``, as report history's list stamps it
+    (most reports loaded from pettycashv2 have no ``submitted_at``; a submit sets both). A resubmit
+    overwrote them, so only the last. None on a draft."""
+    when = report.submitted_at or report.created_at
+    if report.status == ReportStatus.DRAFT or not when:
+        return None
+    person = User.objects.filter(id=report.created_by).only(*NAME_FIELDS).first() if report.created_by else None
+    return {
+        "at": local(when, zone).isoformat(),
+        "user_name": shown_name(viewer, person, subscriber=subscriber) if person else None,
+        "action": SUBMITTED,
+        "details": [],
+        "_when": when,
+    }
 
 
 def publish_history(entity_id, report: Report, viewer) -> list[dict]:
     """``[{at, user_name, action, details}]``, newest first: ``at`` on the entity's clock (ISO),
     ``user_name`` "First Last" as ``viewer`` may see it ("Minty Support" for Minty's team to a
-    customer, the entity's subscriber excepted; a publish naming nobody: "Minty", the old site's; a failure: None), ``action`` "published" or
-    "publish_failed", ``details`` a failure's ``[{text, resolved}]``. ``resolved`` is the re-check
-    (``annotate``) on the newest failed attempt while the report is still failed, else None - not
-    re-checked, so Xero is asked about one attempt at most."""
+    customer, the entity's subscriber excepted; a publish naming nobody: "Minty", the old site's;
+    anything else naming nobody: None). ``action``: "submitted", "reopened", "edited" (an Edit
+    Details save or the deposit corrected from the next day; the wizard's own saves are not listed),
+    "published" or "publish_failed". ``details``: an edit's sentence (``history.change_text``) with
+    ``resolved`` None, a failure's ``[{text, resolved}]``, else ``[]``. ``resolved`` on a failure is
+    the re-check (``annotate``) on the newest failed attempt while the report is still failed, else
+    None - not re-checked, so Xero is asked about one attempt at most. A report with no submit row
+    (submitted before 2026-12-21's rows) shows its submit from the report (``_submit_from_report``)."""
     recheck = report.publishing_status == "failed"
     zone = entity_zone(entity_id)
     subscriber = entity_subscriber(entity_id)
     history = []
-    for row in _attempts(report.id):
+    submitted = False
+    for row in _entries(report.id):
+        action = _action(row)
         details = []
-        if row.action != PUBLISHED:
+        if action == PUBLISH_FAILED:
             items = reason_items(row.action, row.new_value)
             if recheck:
                 details = [{"text": r["text"], "resolved": bool(r["resolved"])}
@@ -305,12 +353,25 @@ def publish_history(entity_id, report: Report, viewer) -> list[dict]:
                 recheck = False
             else:
                 details = [{"text": item["text"], "resolved": None} for item in items]
+        elif action == EDITED:
+            details = [{"text": change_text(row.field_changed, row.old_value, row.new_value), "resolved": None}]
+        submitted = submitted or action == SUBMITTED
         history.append({
             "at": local(row.created_at, zone).isoformat() if row.created_at else None,
             # a publish that names nobody is the old site's, blanked at the cutover: "Minty"
             "user_name": shown_name(viewer, row.user, subscriber=subscriber) if row.user else (
-                OLD_SITE_PUBLISHER if row.action == PUBLISHED else None),
-            "action": PUBLISHED if row.action == PUBLISHED else PUBLISH_FAILED,
+                OLD_SITE_PUBLISHER if action == PUBLISHED else None),
+            "action": action,
             "details": details,
+            "_when": row.created_at,
         })
+    if not submitted:
+        fallback = _submit_from_report(report, zone, viewer, subscriber)
+        if fallback is not None:
+            # newest first: before the first entry older than it (stable, so a tie keeps the rows first)
+            at = next((i for i, h in enumerate(history) if h["_when"] and h["_when"] < fallback["_when"]),
+                      len(history))
+            history.insert(at, fallback)
+    for entry in history:
+        del entry["_when"]
     return history

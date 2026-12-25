@@ -5,10 +5,13 @@ newest day first, each with its Status pill, its figures, who submitted it and w
 do to it. A bad filter is refused (422) with a sentence. A failed publish's reasons are no longer
 here (they asked Xero for every failed row on every load): they are the report's History below.
 
-``GET /reports/{id}/history``: the report's publish History (owner's H1, 2026-11-19) - every publish
-attempt, newest first, ``{"history": [{at, user_name, action, details: [{text, resolved}]}]}``
+``GET /reports/{id}/history``: the report's History (owner's H1, 2026-11-19) - every publish
+attempt and, since the 2026-12-21 check, every submit, reopen and edit (Edit Details, the deposit
+corrected from the next day), newest first, ``{"history": [{at, user_name, action, details: [{text,
+resolved}]}]}``, ``action`` one of submitted / reopened / edited / published / publish_failed
 (``services/publish_reasons.publish_history``: only the newest failed attempt is re-checked, while
-the report is still failed; older ones read ``resolved: null``). Refused as reading the report is
+the report is still failed; older ones and edits read ``resolved: null``; a report with no submit row
+reads its submit off ``submitted_at`` / ``created_by``). Refused as reading the report is
 (``routes/report.py``'s ``_report``: another company's, an unknown or an unviewable report is 404).
 
 ``GET /reports/export.csv?start_date=&end_date=``: the movements CSV of the submitted reports in the

@@ -18,6 +18,7 @@ from minty_db.models import (
     Report,
     ReportCashCount,
     ReportExpense,
+    ReportHistory,
     UserEntity,
 )
 from minty_shared.time import today_in as today  # an entity with no zone: Hong Kong
@@ -166,6 +167,19 @@ def test_the_submitter_becomes_the_reports_creator(client, shop, notes):
     _submit(client, shop, user=clerk)
 
     assert _row(report).created_by == clerk.id
+
+
+def test_a_submit_is_written_to_the_reports_history(client, shop, notes):
+    """The report's History lists who submitted it (the 2026-12-21 check): each submit is a row."""
+    clerk = make_user("clerk@test.com")
+    UserEntity.objects.create(user_id=clerk.id, entity_id=shop.entity.id, role=EntityRole.ADMIN, approved=True)
+    report = _ready(shop, notes)
+
+    _submit(client, shop, user=clerk)
+
+    rows = list(ReportHistory.objects.filter(report_id=report.id, action="submitted")
+                .values_list("user_id", "field_changed", "old_value", "new_value"))
+    assert rows == [(clerk.id, "status", "draft", "submitted")]
 
 
 def test_a_report_resubmitted_after_xero_is_no_longer_marked_published(client, shop, notes):

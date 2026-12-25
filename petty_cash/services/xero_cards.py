@@ -155,11 +155,15 @@ def choices(entity_id) -> dict:
     choice, which is always among its list's options (Flask's ``build_xero_mapping_form_context``)."""
     accounts = [_account(a) for a in AccountInfo.objects.filter(entity_id=entity_id, status="ACTIVE")]
     lists = {name: [a for a in accounts if keep(a["Type"])] for name, keep in _LISTS.items()}
-    # an archived contact is offered only as the saved choice (added below), marked
-    lists["contacts"] = [_contact(c) for c in XeroContactSync.objects.filter(entity_id=entity_id,
-                                                                              merged_into__isnull=True)
-                         .exclude(record_status="archived").order_by(Lower("name"))]
+    from petty_cash.services.expenses import without_copies
+
     row = EntityPettycashSettings.objects.filter(entity_id=entity_id).first()
+    # an archived contact is offered only as the saved choice (added below), marked; of several of one
+    # name, the Xero-linked one - a copy only while a setting names it (TESTING, 2026-12-25)
+    keep = {getattr(row, column) for _k, _l, kind, _li, column in FIELDS if kind == "contact" and row is not None}
+    lists["contacts"] = [_contact(c) for c in without_copies(
+        XeroContactSync.objects.filter(entity_id=entity_id, merged_into__isnull=True)
+        .exclude(record_status="archived").order_by(Lower("name")), keep)]
     saved = {}
     for key, _label, kind, listed, column in FIELDS:
         value = getattr(row, column, None) if row is not None else None

@@ -354,6 +354,28 @@ def test_a_petty_cash_contact_on_a_copy_is_still_offered_in_settings(connected):
     assert {copy.id, linked.id} <= rows
 
 
+def test_the_connected_settings_contact_lists_hold_the_linked_row_of_a_name_never_a_copy(connected):
+    """TESTING 2026-12-25: with Xero, Petty Cash Settings' three contact pickers (GET /settings/xero)
+    listed both "Telus" rows while none of the three was set to the copy. One per name there too; a
+    copy a setting names stays offered."""
+    from minty_db.models import EntityPettycashSettings
+
+    from petty_cash.services.xero_cards import choices
+
+    entity_id = connected.entity.id
+    copy = XeroContactSync.objects.create(entity_id=entity_id, name="Telus", source="xero")
+    XeroContactSync.objects.create(entity_id=entity_id, name="TELUS", xero_contact_id="con-telus",
+                                   xero_org_id=ORG, source="xero")
+    XeroContactSync.objects.create(entity_id=entity_id, name="Own Ltd", source="user")
+
+    def listed():
+        return [o["ContactID"] for o in choices(entity_id)["lists"]["contacts"]]
+
+    assert str(copy.id) not in listed() and "con-telus" in listed() and len(listed()) == 2
+    EntityPettycashSettings.objects.update_or_create(entity_id=entity_id, defaults={"director_contact_id": copy.id})
+    assert str(copy.id) in listed()
+
+
 def test_adding_a_name_archived_in_xero_is_that_supplier_never_a_second(client, connected, http):
     """Off the picker, the name is still the company's: "+ Add" with it answers the same row and asks
     Xero nothing; its publish says it is archived in Xero (the user, 2026-12-11)."""

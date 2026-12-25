@@ -153,7 +153,13 @@ def suppliers(entity_id, keep=()) -> list[XeroContactSync]:
     archived_in_xero = XeroContact.objects.filter(entity_id=entity_id, xero_guid=OuterRef("xero_contact_id"),
                                                   xero_org_id=OuterRef("xero_org_id"), status="ARCHIVED")
     # archived in Xero (accounts-api's sync notes it on the copy): off the picker (TESTING, 2026-12-24)
-    rows = list(company_suppliers(entity_id).exclude(Exists(archived_in_xero)))
+    return without_copies(company_suppliers(entity_id).exclude(Exists(archived_in_xero)), keep)
+
+
+def without_copies(rows, keep=()) -> list[XeroContactSync]:
+    """``rows`` less each row kept only in Minty whose name a Xero-linked row holds (an organisation
+    change's copy), except those in ``keep``."""
+    rows = list(rows)
     linked = {names.name_key(r.name) for r in rows if r.xero_contact_id}
     return [r for r in rows
             if r.xero_contact_id or r.id in keep or not (key := names.name_key(r.name)) or key not in linked]

@@ -16,6 +16,7 @@ defined once in [`minty-shared-py`](https://github.com/minty-live/minty-shared-p
 | `petty-cash-api` | everything the service logs | `logs/core.log` |
 | `petty-cash-api.http` | one access line per request, `METHOD path status ms`, the path through `loggable_path` (a share link's secret is `[redacted]`) (does not propagate) | `logs/api.log` |
 | `minty-shared` | minty-shared-py's own lines: the receipt reader's one line per read (`minty_shared.ai`: numbers only, never a value off the receipt) and storage's upload retries (`minty_shared.storage`). Added 2026-11-04 - without it their INFO lines were written nowhere | `logs/core.log` |
+| `minty_shared` | minty-shared-py's other loggers: the Xero gate's budget waits (`minty_shared.xero_gate`, INFO since v0.48), Xero 429 waits (`minty_shared.ratelimit`), tokens, the service client, ui_events. Added 2026-12-25 (TESTING) - without it Python printed their warnings bare (no time, level or trace) and dropped their INFO lines | `logs/core.log` |
 
 All three also go to stderr, which is what Render keeps.
 

@@ -134,7 +134,9 @@ LOG_DIR = BASE_DIR / "logs"
 LOGGING = logging_config(
     # minty-shared: the receipt reader's one log line and storage's retries (minty_shared.ai,
     # .storage) - unconfigured, their INFO lines were never written anywhere.
-    {"petty-cash-api": "core.log", "petty-cash-api.http": "api.log", "minty-shared": "core.log"},
+    {"petty-cash-api": "core.log", "petty-cash-api.http": "api.log", "minty-shared": "core.log",
+     # minty_shared.* (the Xero gate, ratelimit, tokens, client, ui_events): bare until 2026-12-25
+     "minty_shared": "core.log"},
     log_dir=LOG_DIR,
     no_propagate=["petty-cash-api.http"],
     level=os.environ.get("LOG_LEVEL", "INFO"),

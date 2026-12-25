@@ -168,6 +168,7 @@ def files_api(monkeypatch):
 
 def _publish(monkeypatch, key: str, data: bytes) -> None:
     monkeypatch.setattr(receipts, "first_receipt_key", lambda line: key)
+    monkeypatch.setattr(receipts, "_remember_file", lambda line, file_id: None)  # no database here
     monkeypatch.setattr(receipts.storage, "read_receipt", lambda k, limit: data)
     run = SimpleNamespace(access_token="tok", org="org-1")
     line = SimpleNamespace(id="line-1", description="Lunch", item="Meals")

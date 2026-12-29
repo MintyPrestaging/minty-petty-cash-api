@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 
 import requests
 from django.conf import settings
@@ -192,6 +193,17 @@ def _contacts_sent(entity: Entity, report: Report) -> list[XeroContactSync]:
     return list(XeroContactSync.objects.filter(id__in=ids).order_by("name"))
 
 
+#: How long the start asks Xero about the day's contacts while the person waits on the button
+#: (TESTING 2026-12-29: 5.6-9.9 s to the 202, each check waiting its turn at the shared Xero
+#: budget). Contacts not asked by then are the worker's, which checks each one as it sends it.
+CONTACT_CHECK_SECONDS = 2.0
+
+
+def _clock() -> float:
+    """The start's clock (tests replace it)."""
+    return time.monotonic()
+
+
 def restore_archived(entity: Entity, report: Report, access_token: str, org: str) -> list[dict]:
     """The day's archived contacts, checked before anything is sent: ``[{id, name}]`` of each one
     archived in Minty and brought back, A to Z.
@@ -206,7 +218,10 @@ def restore_archived(entity: Entity, report: Report, access_token: str, org: str
       **Xero refusing for its rate limit is not a refusal (2026-12-29):** the start goes on and
       the rest of the checks are left to the worker, which checks each contact again as it sends
       it (an archived one fails its entry with ``ARCHIVED_IN_XERO``). On 28 Dec the next day's
-      start was refused 503 while the day before was still publishing.
+      start was refused 503 while the day before was still publishing. **The same after
+      ``CONTACT_CHECK_SECONDS``** (TESTING, 2026-12-29): no contact is asked once the start has
+      spent that long on them, so the button answers in about two seconds however busy the
+      organisation's Xero budget is.
 
     Every linked contact is asked of Xero before anything changes, so a refusal leaves Xero and
     Minty's rows as they were. A contact not linked yet is searched by name at publish (C1): one
@@ -234,9 +249,14 @@ def restore_archived(entity: Entity, report: Report, access_token: str, org: str
             raise PublishRefused("\n".join(NAME_TAKEN.format(name=c.name) for c in taken), 409)
     restored = {c.id: c for c in in_minty}
     merges = []
+    deadline = _clock() + CONTACT_CHECK_SECONDS
     for contact in contacts:
         if not contact.xero_contact_id:
             continue  # not in Xero yet: found or made at publish (C1)
+        if _clock() >= deadline:
+            logger.info("Publish: report %s's contact checks stopped after %.0f s; the worker checks the rest as "
+                        "it sends", report.id, CONTACT_CHECK_SECONDS)
+            break
         try:
             found = in_xero(access_token, org, contact.xero_contact_id)
         except XeroContactUnavailable as unavailable:

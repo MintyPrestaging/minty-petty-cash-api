@@ -609,6 +609,22 @@ def test_a_busy_xero_at_the_start_still_starts_and_the_worker_checks_the_contact
     assert Report.objects.get(id=report.id).publishing_status == "publishing"
 
 
+def test_the_start_stops_checking_contacts_after_two_seconds(client, mapped, xero, threads, monkeypatch):
+    """TESTING 2026-12-29: Publish answered only after 5.6-9.9 s - each linked contact's check waited
+    its turn at the shared Xero budget while the person waited on the button. The start asks Xero
+    for contacts for at most ``CONTACT_CHECK_SECONDS``; the rest are the worker's, which checks each
+    contact as it sends it."""
+    report, *_ = _full_day(mapped)
+    ticks = iter([0.0, 0.0, 1.0, 2.5, 9.0, 9.0, 9.0])
+    monkeypatch.setattr(pub, "_clock", lambda: next(ticks))
+
+    resp = _publish(client, mapped, report.id)
+
+    assert resp.status_code == 202, resp.json()
+    assert len([c for c in xero.calls if c[0] == "GET" and c[1].startswith("Contacts/")]) == 2
+    assert len(threads) == 1
+
+
 def test_an_unknown_or_another_companys_report_is_404(client, mapped, xero, threads):
     stranger = make_user("stranger@test.com")
     theirs = make_report(make_entity(stranger, name="Their Shop"), D3, created_by=stranger.id)

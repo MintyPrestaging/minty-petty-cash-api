@@ -142,7 +142,7 @@ def test_submitting_posts_the_day(client, shop, notes):
     assert resp.status_code == 200, resp.json()
     body = resp.json()
     assert body["report_id"] == str(report.id) and body["status"] == "submitted" and body["next"] == "submitted"
-    assert body["closing_balance"] == 55 and body["submitted_at"]
+    assert body["closing_balance"] == 55 and body["submitted_at"].endswith("+08:00")  # the company's clock, as the outcome page
     row = _row(report)
     assert row.status == "submitted" and row.submitted_at is not None
     assert row.current_section == "submitted"

@@ -21,7 +21,7 @@ from ninja import Router
 
 from core.exceptions import Refused
 from core.policy import Permission, can_view_report, has_permission
-from petty_cash.days import parse_day, today
+from petty_cash.days import entity_zone, local, parse_day, today
 from petty_cash.money import cents, out, out_or_none
 from petty_cash.routes._input import BAD_DATE, json_body, query_day, require_edit
 from petty_cash.services.cash import expected_cash
@@ -156,7 +156,7 @@ def submit_day(request):
         "report_id": str(posted.id),
         "transaction_date": day.isoformat(),
         "status": str(posted.status),
-        "submitted_at": _iso(posted.submitted_at),
+        "submitted_at": _iso(local(posted.submitted_at, entity_zone(entity_id))),  # the company's clock, as every time sent
         "closing_balance": out(posted.closing_balance),
         "next": "submitted",
     }

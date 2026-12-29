@@ -11,7 +11,8 @@ from datetime import UTC, timedelta
 
 import pytest
 from minty_db.enums import EntityRole
-from minty_db.models import Report, ReportHistory, UserEntity
+from minty_db.models import Entity, Report, ReportHistory, UserEntity
+from minty_shared.time import today_in
 
 from petty_cash.tests.conftest import headers, make_entity, make_report, make_user, url
 from petty_cash.tests.test_close import D3
@@ -203,6 +204,14 @@ def test_an_empty_history_is_one_empty_page(client, shop, flask):
 
     assert body["reports"] == [] and (body["total_pages"], body["total_count"]) == (1, 0)
     assert body["latest_report_id"] is None
+
+
+def test_the_list_says_what_today_is_on_the_companys_calendar(client, shop, flask):
+    """The date filter's calendar rings the company's today, not the viewer's or Hong Kong's
+    (the user, 2026-12-29). UTC+14 and UTC-11 are never on the same day as each other."""
+    for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+        Entity.objects.filter(id=shop.entity.id).update(timezone=zone)
+        assert _get(client, shop).json()["today"] == today_in(zone).isoformat()
 
 
 def test_another_companys_history_is_refused_at_the_door(client, shop, flask):

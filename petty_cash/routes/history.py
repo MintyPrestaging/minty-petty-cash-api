@@ -38,7 +38,7 @@ from ninja import Router
 
 from core.exceptions import Refused
 from core.policy import Permission, can_delete_report, has_permission, report_edit_rule
-from petty_cash.days import entity_zone, local
+from petty_cash.days import entity_zone, local, today
 from petty_cash.money import out
 from petty_cash.people import OLD_SITE_PUBLISHER
 from petty_cash.routes.close import _iso
@@ -167,6 +167,8 @@ def history(request):
         "total_count": data["total_count"],
         "latest_report_id": latest_id,
         "currency_code": currency_code(entity_id),
+        # the company's today, which the date filter's calendar rings (not the viewer's clock)
+        "today": today(entity_id).isoformat(),
         "can_publish": has_permission(person, Permission.REPORT_PUBLISH, entity_id)
         and not minty_on_its_own(entity_id),  # Xero optional: nowhere to publish to
     }

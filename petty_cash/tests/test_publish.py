@@ -17,7 +17,7 @@ import json
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -946,6 +946,69 @@ def test_a_selective_re_publish_retries_only_what_failed(mapped, xero):
 
     assert [b["bankTransactions"][0]["lineItems"][0]["description"] for b in xero.sent("POST", "BankTransactions")] == [
         "Taxi receipt"]
+    assert xero.sent("PUT", "Invoices") == [] and xero.sent("POST", "BankTransfers") == []
+
+
+def _retry_only_second(report, second):
+    """The last run failed on ``second`` only; dated earlier, so the retry's own row is the latest."""
+    ReportHistory.objects.create(report_id=report.id, action="publish_failed", new_value=json.dumps(
+        [{"text": "Expense 'Taxi' — x", "scope": "expense", "expense_id": str(second.id), "module": "expenses"}]),
+        created_at=datetime.now(UTC) - timedelta(minutes=1))
+
+
+def test_a_selective_re_publish_finds_an_unchanged_line_deleted_in_xero(mapped, xero):
+    """The retry after a failed run sends only what failed, and used never to look at the rest: a line
+    deleted in Xero but unchanged in Minty went unseen and the report read published (Retest 1,
+    2026-12-24). It now reads what this report recorded and didn't send: a deleted one fails as a
+    full republish says it, and nothing is made again behind the person's back."""
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"]
+    xero.delete_in_xero(old)
+    _retry_only_second(report, second)
+    xero.calls.clear()
+
+    report = _run(mapped, report, prior="failed")
+
+    assert report.publishing_status == "failed"
+    (item,) = _failure_items(report)
+    assert item["text"] == f"Expense 'Account 429' HKD\u00a010.00 — {XERO_DELETED}"
+    assert (item["cause"], item["expense_id"]) == ("deleted", str(first.id))
+    assert _created_transactions(xero) == []
+    assert publish_record.load_record(report.id)["objects"]["expenses"][str(first.id)]["id"] == old
+    # the failed line was still sent; the unchanged one only read
+    assert [b["bankTransactions"][0]["lineItems"][0]["description"] for b in xero.sent("POST", "BankTransactions")] == [
+        "Taxi receipt"]
+    assert ("GET", f"BankTransactions/{old}", None) in xero.calls
+
+
+def test_a_selective_re_publish_finds_a_deposit_gone_from_xero(mapped, xero):
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    deposit = publish_record.recorded_entry(publish_record.load_record(report.id), "deposit")["id"]
+    xero.delete_in_xero(deposit)
+    _retry_only_second(report, second)
+    xero.calls.clear()
+
+    report = _run(mapped, report, prior="failed")
+
+    assert report.publishing_status == "failed"
+    (item,) = _failure_items(report)
+    assert item["text"] == f"Deposit HKD\u00a0150.00 — {XERO_DELETED}"
+    assert (item["cause"], item["module"]) == ("deleted", "deposit")
+    assert xero.sent("POST", "BankTransfers") == []  # not made again: that is Republish all
+
+
+def test_a_selective_re_publish_with_nothing_gone_completes_and_sends_only_what_failed(mapped, xero):
+    report, first, second = _full_day(mapped)
+    _run(mapped, report)
+    _retry_only_second(report, second)
+    xero.calls.clear()
+
+    report = _run(mapped, report, prior="failed")
+
+    assert report.publishing_status == "completed"
+    assert len(xero.sent("POST", "BankTransactions")) == 1
     assert xero.sent("PUT", "Invoices") == [] and xero.sent("POST", "BankTransfers") == []
 
 

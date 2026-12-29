@@ -832,6 +832,61 @@ def sweep_removed(run: Run, report: Report) -> None:
         logger.exception("Publish: removing stale Xero entries failed for report %s", report.id)
 
 
+#: Where Xero keeps each kind of entry the record names.
+_COLLECTIONS = {"BANK_TRANSACTION": "BankTransactions", "BANK_TRANSFER": "BankTransfers", "INVOICE": "Invoices"}
+
+
+def unsent_gone(run: Run, report: Report, record: dict, retry_modules, retry_lines) -> dict[str, int]:
+    """On a selective re-publish, what this report recorded in Xero and the retry does not send, read
+    back: each one deleted or voided in Xero fails ``XERO_DELETED`` as a full republish says it, so
+    the report never reads published with a hole in Xero (Retest 1, 2026-12-24). One read per entry;
+    an answer that can't be read is never taken as gone. Nothing is made again (that is Republish
+    all). ``{module: entries gone}``."""
+    gone: dict[str, int] = {}
+    retry_modules = set(retry_modules or ())
+    lines_retried = {str(i) for i in (retry_lines or ())}
+
+    def check(module, object_type, xero_id, label, meta):
+        collection = _COLLECTIONS.get(object_type)
+        if not collection or not xero_id:
+            return
+        if _read_entry(run, collection, xero_id)[0] != "gone":
+            return
+        logger.warning("Publish: %s %s of report %s is gone from Xero; it waits for Republish all",
+                       collection, xero_id, report.id)
+        _module_error(run, label, XERO_DELETED, meta)
+        gone[module] = gone.get(module, 0) + 1
+
+    recorded = publish_record.recorded_expense_ids(record)
+    if recorded and cents(report.expense_total) > 0:
+        unsent = [i for i in recorded if "expenses" not in retry_modules or i not in lines_retried]
+        for line in ReportExpense.objects.filter(report_id=report.id, id__in=unsent).order_by("created_at", "id"):
+            check("expenses", "BANK_TRANSACTION", recorded[str(line.id)],
+                  _labelled(run, f"Expense '{_item(line)}'", line.amount),
+                  {"scope": "expense", "expense_id": str(line.id), "module": "expenses"})
+    personal = report.cash_addition_type == "personal"
+    entries = (
+        ("withdrawal_from", cents(report.cash_addition) > 0,
+         "BANK_TRANSACTION" if personal else "BANK_TRANSFER", _labelled(run, "Withdrawal", report.cash_addition),
+         DEPS_WITHDRAWAL_PERSONAL if personal else DEPS_WITHDRAWAL_COMPANY),
+        ("invoices", cents(report.cashsale_total) > 0, "INVOICE",
+         _labelled(run, "Cash sales", sum((a for _, a, _ in sales_lines(run.entity.id, report)), Decimal("0"))),
+         DEPS_CASH_SALES),
+        ("deposit", cents(report.bank_deposit) > 0, "BANK_TRANSFER", _labelled(run, "Deposit", report.bank_deposit),
+         DEPS_DEPOSIT),
+        ("discrepancy", bool(report.discrepancy_amount) and report.discrepancy_type in ("over", "short"),
+         "BANK_TRANSACTION", _labelled(run, "Discrepancy", abs(cents(report.discrepancy_amount or 0))),
+         DEPS_DISCREPANCY),
+    )
+    for module, applies, object_type, label, deps in entries:
+        entry = publish_record.recorded_entry(record, module)
+        if not applies or module in retry_modules or not entry:
+            continue
+        check(module, entry.get("type") or object_type, entry["id"], label,
+              {"scope": "entity", "deps": deps, "module": module})
+    return gone
+
+
 # ---- the whole report ------------------------------------------------------------------------
 
 
@@ -884,6 +939,10 @@ def publish_report(run: Run, report: Report, retry_filter: dict | None = None) -
                 return whole_failure(pub_err.XERO_AUTH_EXPIRED)
         if retry_filter is None:
             sweep_removed(run, report)
+        else:
+            for key, count in unsent_gone(run, report, record, retry_modules, retry_lines).items():
+                totals["failed"] += count
+                modules[key] = {"status": "error"}
         return {**{"modules": modules}, **totals, "reasons": run.pfr.to_reason_bullets(),
                 "reason_items": run.pfr.to_reason_items()}
     except Exception:

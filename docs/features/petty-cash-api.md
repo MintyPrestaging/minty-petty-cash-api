@@ -253,6 +253,11 @@ until then they were asked of Flask's `POST /api/internal/xero/publish-reasons`.
   `since_reopen=True`, so a `reopened` row newer than the failure means none until the next publish
   fails again. The publish's selective retry (`_retry_filter`) still reads the last failed run: the
   failed lines are still the ones it sends.
+  What it doesn't send it reads back (`steps.unsent_gone`, 2026-12-29; Retest 1, 2026-12-24: a line
+  deleted in Xero but unchanged in Minty went unseen and the report read published): each entry this
+  report recorded and the retry skips is read from Xero, one read each, and one deleted or voided there
+  fails "deleted in Xero. Republish all to put it back" as a full republish says it; nothing is made
+  again, and an unreadable answer is never taken as gone.
 - **An expense line's reason** is fixed when every line it names has an ACTIVE contact and an
   account that is not known to be inactive. A removed line counts as fixed; an unknown code is not
   held against the person. A text-only row finds its line by the name in `Expense '<item>'`. Every

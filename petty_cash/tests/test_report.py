@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import uuid
 from datetime import timedelta
 
@@ -260,6 +261,33 @@ def test_a_report_in_xero_reopens_and_keeps_its_xero_markers(client, shop, notes
 
     row = Report.objects.get(id=report.id)
     assert row.xero_integrated is True and row.publishing_status == "completed"
+
+
+def test_a_reopen_closes_a_failed_publish_that_put_nothing_in_xero(client, shop, notes):
+    """The user, 2026-12-29: after reopen, fix and resubmit the report read "Publish failed" with no
+    reason (39bf11c closes the old run's reasons). A reopen closes the failed run: nothing of it is
+    in Xero, so the report is unpublished again - it reads Submitted once resubmitted."""
+    report = _submitted(client, shop, notes)
+    _set(report, xero_integrated=False, publishing_status="failed")
+
+    assert _post(client, shop, report.id, "/reopen").status_code == 200
+
+    assert Report.objects.get(id=report.id).publishing_status == "unpublished"
+
+
+def test_a_reopen_closes_a_failed_publish_that_left_entries_in_xero(client, shop, notes):
+    """A failed run that left entries in Xero (its record names them) reads as published and changed
+    since - Updated - so the next publish sends every line and Xero updates what it has."""
+    report = _submitted(client, shop, notes)
+    _set(report, xero_integrated=False, publishing_status="failed")
+    XeroReportSync.objects.create(report_id=report.id, sync_status="failed", xero_response_text=json.dumps(
+        {"version": 1, "org": "", "objects": {"expenses": {str(uuid.uuid4()): {"type": "BANK_TRANSACTION",
+                                                                                "id": str(uuid.uuid4())}}}}))
+
+    assert _post(client, shop, report.id, "/reopen").status_code == 200
+
+    row = Report.objects.get(id=report.id)
+    assert row.publishing_status == "completed" and row.xero_integrated is False
 
 
 @pytest.mark.parametrize("setup, status, message", [

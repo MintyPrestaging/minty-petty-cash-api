@@ -60,7 +60,7 @@ def test_a_token_that_is_not_a_petty_cash_module_token_is_unauthorized(client, s
     resp = _get(client, shop.entity.id, headers(shop.owner.id, **token_kwargs))
 
     assert resp.status_code == 401
-    assert resp.json() == {"error": "unauthorized"}
+    assert resp.json() == {"error": "Unauthorized"}
     assert resp["Access-Control-Allow-Origin"] == WEB  # the app must SEE the 401 to re-authenticate
     assert resp["Cache-Control"] == "no-store"
 
@@ -68,7 +68,7 @@ def test_a_token_that_is_not_a_petty_cash_module_token_is_unauthorized(client, s
 def test_no_token_is_unauthorized(client, shop):
     resp = client.get(url(shop.entity.id), headers={"Origin": WEB})
 
-    assert resp.status_code == 401 and resp.json() == {"error": "unauthorized"}
+    assert resp.status_code == 401 and resp.json() == {"error": "Unauthorized"}
 
 
 def test_an_unknown_or_unapproved_person_is_unauthorized(client, shop):
@@ -85,7 +85,7 @@ def test_a_token_whose_sign_in_has_ended_is_unauthorized(client, shop, hub_sessi
 
     # The reason (owner, 2026-11-19): the app says "Your session has expired", never renews.
     assert resp.status_code == 401
-    assert resp.json() == {"error": "unauthorized", "reason": "session_expired"}
+    assert resp.json() == {"error": "Unauthorized", "reason": "session_expired"}
     assert resp["Access-Control-Allow-Origin"] == WEB
 
 
@@ -152,13 +152,13 @@ def test_an_expired_token_whose_sign_in_has_ended_says_so(client, shop, hub_sess
     resp = _get(client, shop.entity.id, headers(shop.owner.id, sid="gone", expires_in=-3600))
 
     assert resp.status_code == 401
-    assert resp.json() == {"error": "unauthorized", "reason": "session_expired"}
+    assert resp.json() == {"error": "Unauthorized", "reason": "session_expired"}
 
 
 def test_an_expired_token_whose_sign_in_lives_is_renewed_quietly(client, shop, hub_sessions):
     resp = _get(client, shop.entity.id, headers(shop.owner.id, sid="s1", expires_in=-3600))
 
-    assert resp.status_code == 401 and resp.json() == {"error": "unauthorized"}
+    assert resp.status_code == 401 and resp.json() == {"error": "Unauthorized"}
     assert hub_sessions.calls == ["s1"]
 
 
@@ -167,7 +167,7 @@ def test_a_forged_token_naming_an_ended_sign_in_gives_no_reason(client, shop, hu
     forged = headers(shop.owner.id, sid="gone", expires_in=-3600, secret="not-the-key-the-services-share-x")
     resp = _get(client, shop.entity.id, forged)
 
-    assert resp.status_code == 401 and resp.json() == {"error": "unauthorized"}
+    assert resp.status_code == 401 and resp.json() == {"error": "Unauthorized"}
     assert hub_sessions.calls == []
 
 

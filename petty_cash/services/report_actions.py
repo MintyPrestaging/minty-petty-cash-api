@@ -36,6 +36,7 @@ from core.policy import Permission, can_delete_report, can_edit_report, has_perm
 from petty_cash.files import storage
 from petty_cash.services.denominations import refresh_cash_stock
 from petty_cash.services.reports import is_stale_draft, log_history
+from petty_cash.xero import publish_record
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -73,7 +74,12 @@ REOPEN_DONE = ("opening", "sales", "expenses", "deposit")
 def reopen_report(report: Report, user) -> Report:
     """Turn the latest submitted (or published) report back into a draft at Opening, its figures
     and Xero markers kept. Opening to Bank Deposit stay done, so the stepper opens every step up to
-    Cash Count without a save; Cash Count must be saved again before Ending (user, 2026-12-15)."""
+    Cash Count without a save; Cash Count must be saved again before Ending (user, 2026-12-15).
+
+    A failed publish is closed by the reopen (the user, 2026-12-29: the resubmitted report read
+    "Publish failed" with no reason, since 39bf11c closes the old run's reasons): ``unpublished``
+    when its record names nothing in Xero, else ``completed`` - published and changed since
+    (Updated). Either way the next publish sends every line; Xero updates what it already has."""
     # a cashier reopens only the reports they created; a shop manager and up anyone's (owner, 2026-11-17)
     if not can_edit_report(user, report):
         raise ReportActionRefused("You do not have permission to edit this report.", 403)
@@ -90,7 +96,14 @@ def reopen_report(report: Report, user) -> Report:
         locked.status = ReportStatus.DRAFT
         locked.current_section = "opening"
         locked.completed_sections = list(REOPEN_DONE)
-        locked.save(update_fields=["status", "current_section", "completed_sections"])
+        fields = ["status", "current_section", "completed_sections"]
+        if locked.publishing_status == "failed":
+            in_xero = publish_record.load_record(locked.id, publish_record.current_org(locked.entity_id))["objects"]
+            locked.publishing_status = "completed" if in_xero else "unpublished"
+            fields.append("publishing_status")
+            logger.info("Report %s: the failed publish is closed by the reopen (now %s)", locked.id,
+                        locked.publishing_status)
+        locked.save(update_fields=fields)
         # who reopened it, for the report's History (2026-12-21)
         log_history(locked, user, action="reopened", field_changed="status", old_value=was, new_value="draft")
         refresh_cash_stock(locked.entity_id)

@@ -3,7 +3,7 @@ order, and it FAILS CLOSED:
 
 1. a valid MODULE token - HS256 with the shared ``SECRET_KEY``, the ``module`` claim Flask's
    ``_generate_module_token`` stamps (``billing``; an onboarding token is the onboarding API's
-   alone) and a ``user_id`` - else 401 ``unauthorized``;
+   alone) and a ``user_id`` - else 401 ``Unauthorized``;
 2. an approved person who still exists - else 401;
    2b. the sign-in behind the token (its ``sid``, Phase 9) has not ended - signed out of Minty, or
    60 minutes without activity - else 401, which the app answers by handing the person over again.

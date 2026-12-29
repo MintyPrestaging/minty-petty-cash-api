@@ -1,7 +1,7 @@
 """How the Petty Cash API answers a refusal - Flask's ``petty_cash_api/api.py``, byte for byte:
 
 THE BODY IS ``{"error": "<sentence>"}`` - a sentence minty-petty-cash-web shows as it stands -
-except ``unauthorized`` (401), which the app answers by going back through Flask's
+except ``Unauthorized`` (401), which the app answers by going back through Flask's
 ``/handoff/petty-cash-web`` for a fresh token - or, with ``"reason": "session_expired"`` (the
 sign-in behind the token has ended), by saying the session has expired. Some refusals add a key the app routes on:
 ``to`` (where to go: ``opening``, ``dashboard``, ...), ``field`` (the input it is about),
@@ -21,7 +21,7 @@ logger = logging.getLogger("petty-cash-api")
 
 #: Flask's ``api.FAILED``.
 FAILED = "Something went wrong on our side. Please try again."
-UNAUTHORIZED = "unauthorized"
+UNAUTHORIZED = "Unauthorized"
 
 
 def log_line(message: str) -> str:

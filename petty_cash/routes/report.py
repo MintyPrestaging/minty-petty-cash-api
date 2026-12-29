@@ -20,7 +20,11 @@
   202 ``{publishing_status, message}`` or ``{error}`` plus ``reconnect: true`` when Xero must be
   connected again.
 - ``GET /reports/{id}/publishing-status``: how the publish went, from the report's columns; a
-  failed publish's ``reasons`` are the history page's (``services/publish_reasons.py``).
+  failed publish's ``reasons`` are the history page's (``services/publish_reasons.py``); a published
+  report's receipts that didn't upload (``missing_receipts``, ``missing_receipt_ids``; 2026-12-29).
+- ``POST /reports/{id}/receipts/upload-again``: send those receipts to Xero again
+  (``services/receipt_resend.py``; the publish right; 202, 409 when nothing is missing or it is
+  publishing, 400 ``reconnect``, 503 no token).
 
 Another company's, an unknown or an unviewable report is 404. This router is mounted LAST
 (``petty_cash/api.py``): ``/reports/{id}`` would otherwise answer for ``/reports/opening``.
@@ -53,6 +57,7 @@ from petty_cash.services.denominations import denominations_payload
 from petty_cash.services.expenses import lines, picker_accounts, public_id, suppliers
 from petty_cash.services.publish import PublishRefused, start_publish
 from petty_cash.services.publish_reasons import publish_reasons
+from petty_cash.services.receipt_resend import missing_payload, start_upload_again
 from petty_cash.services.report_actions import (
     ReportActionRefused,
     delete_report,
@@ -172,6 +177,8 @@ def report_payload(request, report: Report) -> dict:
         "updated_after_publish": updated_after_publish(report),
         # a delete can find its entries in Xero and take them out (else they stay there; 2026-11-17)
         "xero_removable": bool(publish_record.load_record(report.id, publish_record.current_org(entity_id))["objects"]),
+        # published, but some receipts didn't upload: "Upload again" (2026-12-29, as Payment Request)
+        **missing_payload(report),
         "kpis": figures["kpis"],
         "sales": {**figures["sales"], "yesterday_total": yesterday, "history": history},
         "expenses": {
@@ -329,4 +336,21 @@ def publishing_status(request, report_id: str):
         "updated_after_publish": updated_after_publish(report),
         "published_at": _iso(local(report.published_at, entity_zone(report.entity_id))),
         "reasons": [{"text": r["text"], "resolved": bool(r["resolved"])} for r in reasons],
+        **missing_payload(report),
     }
+
+
+@router.post("/reports/{report_id}/receipts/upload-again")
+def upload_receipts_again(request, report_id: str):
+    """Published, but some receipts didn't upload: send them to Xero again (2026-12-29)."""
+    report = _report(request, report_id)
+    if not has_permission(request.auth_user, Permission.REPORT_PUBLISH, request.company.id):
+        raise Refused("You don't have permission to publish reports for this entity.", 403)
+    try:
+        answer = start_upload_again(request.company.id, report, request.auth_user)
+    except PublishRefused as refused:
+        body = {"error": refused.message, **refused.extra}
+        if refused.reconnect:
+            body["reconnect"] = True
+        return JsonResponse(body, status=refused.status)
+    return JsonResponse(answer, status=202)

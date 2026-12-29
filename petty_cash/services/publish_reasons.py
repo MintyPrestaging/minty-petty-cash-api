@@ -73,6 +73,8 @@ PUBLISH_FAILED = PublishFailureReason.HISTORY_ACTION_LABEL
 _OLD_FAILED_PREFIX = f"{PUBLISH_FAILED}:"
 #: The History's other entries (2026-12-21): a submit, a reopen (rows of their own) and an edit.
 SUBMITTED = "submitted"
+#: A receipt Xero didn't take while the report published (2026-12-29): ``new_value`` = its name.
+RECEIPT_NOT_SENT = "receipt_not_sent"
 REOPENED = "reopened"
 EDITED = "edited"
 #: The ``updated`` rows that edit a submitted report: Edit Details (and ``expense_<id>``, an expense
@@ -300,14 +302,14 @@ def _entries(report_id):
     edits = Q(action="updated") & (Q(field_changed__in=EDIT_FIELDS) | Q(field_changed__startswith="expense_"))
     return (ReportHistory.objects.select_related("user")
             .filter(report_id=report_id)
-            .filter(Q(action__in=(PUBLISHED, PUBLISH_FAILED, SUBMITTED, REOPENED))
+            .filter(Q(action__in=(PUBLISHED, PUBLISH_FAILED, SUBMITTED, REOPENED, RECEIPT_NOT_SENT))
                     | Q(action__startswith=_OLD_FAILED_PREFIX) | edits)
             .order_by("-created_at", "-id"))
 
 
 def _action(row) -> str:
     """The entry's action: an attempt's, a submit's or a reopen's own, else an edit."""
-    if row.action in (PUBLISHED, SUBMITTED, REOPENED):
+    if row.action in (PUBLISHED, SUBMITTED, REOPENED, RECEIPT_NOT_SENT):
         return row.action
     if row.action == PUBLISH_FAILED or row.action.startswith(_OLD_FAILED_PREFIX):
         return PUBLISH_FAILED
@@ -338,7 +340,7 @@ def publish_history(entity_id, report: Report, viewer) -> list[dict]:
     customer, the entity's subscriber excepted; a publish naming nobody: "Minty", the old site's;
     anything else naming nobody: None). ``action``: "submitted", "reopened", "edited" (an Edit
     Details save or the deposit corrected from the next day; the wizard's own saves are not listed),
-    "published" or "publish_failed". ``details``: an edit's sentence (``history.change_text``) with
+    "published", "publish_failed" or "receipt_not_sent" (2026-12-29). ``details``: an edit's sentence (``history.change_text``) with
     ``resolved`` None, a failure's ``[{text, resolved}]``, else ``[]``. ``resolved`` on a failure is
     the re-check (``annotate``) on the newest failed attempt while the report is still failed, else
     None - not re-checked, so Xero is asked about one attempt at most. A report with no submit row
@@ -361,6 +363,8 @@ def publish_history(entity_id, report: Report, viewer) -> list[dict]:
                 details = [{"text": item["text"], "resolved": None} for item in items]
         elif action == EDITED:
             details = [{"text": change_text(row.field_changed, row.old_value, row.new_value), "resolved": None}]
+        elif action == RECEIPT_NOT_SENT:
+            details = [{"text": f"Receipt '{row.new_value or ''}' didn't upload", "resolved": None}]
         submitted = submitted or action == SUBMITTED
         history.append({
             "at": local(row.created_at, zone).isoformat() if row.created_at else None,

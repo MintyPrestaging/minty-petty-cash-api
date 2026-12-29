@@ -43,15 +43,18 @@ def get(path: str, access_token: str, xero_org_id, *, params=None) -> requests.R
                 params=params, timeout=TIMEOUT)
 
 
-def post(path: str, access_token: str, xero_org_id, payload: dict) -> requests.Response:
-    """``POST {XERO_API_BASE_URL}/{path}`` with a JSON body. Raises ``requests.RequestException``."""
-    return send("post", f"{settings.XERO_API_BASE_URL}/{path}", headers=headers(access_token, xero_org_id),
+def post(path: str, access_token: str, xero_org_id, payload: dict, *, extra_headers=None) -> requests.Response:
+    """``POST {XERO_API_BASE_URL}/{path}`` with a JSON body (``extra_headers``: an ``Idempotency-Key``).
+    Raises ``requests.RequestException``."""
+    return send("post", f"{settings.XERO_API_BASE_URL}/{path}",
+                headers={**headers(access_token, xero_org_id), **(extra_headers or {})},
                 data=json.dumps(payload), timeout=TIMEOUT)
 
 
-def put(path: str, access_token: str, xero_org_id, payload: dict) -> requests.Response:
+def put(path: str, access_token: str, xero_org_id, payload: dict, *, extra_headers=None) -> requests.Response:
     """``PUT {XERO_API_BASE_URL}/{path}`` with a JSON body (Xero's create for invoices)."""
-    return send("put", f"{settings.XERO_API_BASE_URL}/{path}", headers=headers(access_token, xero_org_id),
+    return send("put", f"{settings.XERO_API_BASE_URL}/{path}",
+                headers={**headers(access_token, xero_org_id), **(extra_headers or {})},
                 data=json.dumps(payload), timeout=TIMEOUT)
 
 

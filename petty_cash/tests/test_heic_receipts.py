@@ -167,12 +167,13 @@ def files_api(monkeypatch):
 
 
 def _publish(monkeypatch, key: str, data: bytes) -> None:
-    monkeypatch.setattr(receipts, "first_receipt_key", lambda line: key)
-    monkeypatch.setattr(receipts, "_remember_file", lambda line, file_id: None)  # no database here
+    monkeypatch.setattr(receipts, "receipts_of", lambda line: [receipts.Receipt("row-1", key)])
+    monkeypatch.setattr(receipts, "_remember_file", lambda row_id, file_id: None)  # no database here
     monkeypatch.setattr(receipts.storage, "read_receipt", lambda k, limit: data)
     run = SimpleNamespace(access_token="tok", org="org-1")
     line = SimpleNamespace(id="line-1", description="Lunch", item="Meals")
-    assert receipts.attach_receipt(run, line, "btx-1") is True
+    outcome = receipts.attach_receipts(run, line, "btx-1")
+    assert (outcome.in_xero, outcome.failed) == (1, [])
 
 
 def test_a_heic_receipt_goes_to_xero_as_a_jpeg(monkeypatch, files_api):

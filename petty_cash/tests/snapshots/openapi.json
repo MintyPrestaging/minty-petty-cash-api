@@ -772,6 +772,37 @@
         ]
       }
     },
+    "/api/petty-cash/v1/companies/{entity_id}/reports/{report_id}/receipts/upload-again": {
+      "post": {
+        "description": "Published, but some receipts didn't upload: send them to Xero again (2026-12-29).",
+        "operationId": "petty_cash_routes_report_upload_receipts_again",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "PettyCashBearerAuth": []
+          }
+        ],
+        "summary": "Upload Receipts Again",
+        "tags": [
+          "Report"
+        ]
+      }
+    },
     "/api/petty-cash/v1/companies/{entity_id}/reports/{report_id}/reopen": {
       "post": {
         "operationId": "petty_cash_routes_report_reopen",

@@ -76,6 +76,23 @@ XERO_ACCOUNT_CURRENCY = (
 )
 
 
+def status_kind(status) -> str:
+    """Xero's HTTP status as words for a ``ui_event`` message, which stores no digits
+    (``minty_shared.errorinfo.scrub``): the exact status stays on the reason item (``xero_status``)."""
+    if not status:
+        return "no answer"
+    status = int(status)
+    if status == 429:
+        return "rate limit"
+    if status in (401, 403):
+        return "not allowed"
+    if status == 404:
+        return "not found"
+    if status >= 500:
+        return "Xero error"
+    return "refused"
+
+
 def currency_refusal(access_token: str, xero_org_id, currency: str | None, entity_id) -> str:
     """Which sentence a Xero currency refusal (``XERO_CURRENCY`` from ``translate_xero_error``) gets:
     ``XERO_ACCOUNT_CURRENCY`` when the organisation's base currency is the entity's, else
@@ -362,7 +379,8 @@ class PublishFailureReason:
 
     def add_module_error(
         self, module_label: str, reason: str, *, scope=None, expense_id=None,
-        deps=None, failed_contact_id=None, module=None, cause=None, sent_account_code=None
+        deps=None, failed_contact_id=None, module=None, cause=None, sent_account_code=None,
+        xero_status=None
     ) -> None:
         """Record a module-level failure (e.g. Xero API 4xx).
 
@@ -373,7 +391,9 @@ class PublishFailureReason:
         can't (2026-12-24; ``deleted`` / ``reconciled``: the entry is gone from Xero / reconciled
         there, open until a publish).  ``module`` is the stable orchestrator key (e.g. ``invoices``);
         ``module_label`` is the human prefix (e.g. ``Cash sales``).  Last writer
-        wins per line (``expense_id``), else per ``module_label``.
+        wins per line (``expense_id``), else per ``module_label``. ``xero_status``: Xero's HTTP
+        status for the refusal (429, 400...; 2026-12-29, the QA ticket: the cause readable from the
+        database), absent when Xero never answered or Minty refused before sending.
         """
         if not module_label or not reason:
             return
@@ -390,6 +410,8 @@ class PublishFailureReason:
             item["cause"] = cause
         if sent_account_code:
             item["sent_account_code"] = sent_account_code
+        if xero_status:
+            item["xero_status"] = int(xero_status)
         # one item per line (2026-12-24: two lines on one account shared a label, and one reason)
         key = f"expense:{expense_id}" if expense_id else module_label
         if key in self._module_index:

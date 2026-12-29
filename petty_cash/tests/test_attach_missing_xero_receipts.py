@@ -131,3 +131,31 @@ def test_a_report_not_published_is_left_out(mapped, xero, token):
     report, *_ = _published(mapped)
     Report.objects.filter(id=report.id).update(status="submitted")
     assert "0 receipts to attach." in _command()
+
+
+def test_a_line_with_more_receipts_than_files_in_xero_gets_the_missing_ones_only(mapped, xero, token):
+    """Every receipt of a line goes to Xero since 2026-12-29 (Payment Request's rule; before, only the
+    first): a transaction holding fewer files than its line has receipts is listed, and --apply sends
+    the missing ones only, each in its own name slot - the file Xero holds stays, nothing is deleted."""
+    import uuid
+
+    from minty_db.models import Attachment, ReportExpenseAttachment
+
+    report, coffee, taxi = _published(mapped)
+    recorded = publish_record.recorded_expense_ids(publish_record.load_record(report.id))
+    coffee_line = next(line_id for line_id, xero_id in recorded.items() if xero_id == coffee)
+    extra = Attachment.objects.create(id=uuid.uuid4(), original_name="r2.png", stored_name="r2.png",
+                                      file_path="r/coffee-2.png", file_extension="png")
+    ReportExpenseAttachment.objects.create(report_expense_id=coffee_line, attachment_id=extra.id, sort_order=5)
+    size = len(b"receipt-bytes")
+    xero.attached[coffee] = [{"FileId": "f-1", "Name": "COFFEE_RECEIPT.png", "Size": size}]
+    xero.attached[taxi] = [{"FileId": "f-2", "Name": "TAXI_RECEIPT.png", "Size": size}]
+    xero.calls.clear()
+
+    out = _command("--apply")
+
+    assert f"transaction {coffee}  (1 of 2 in Xero)" in out and f"transaction {taxi}" not in out
+    assert "1 receipt now in Xero." in out
+    assert [name for m, p, body in xero.calls if m == "POST" and p == "Files" for name in body] == [
+        "COFFEE_RECEIPT_2.png"]
+    assert not [c for c in xero.calls if c[0] == "DELETE"]

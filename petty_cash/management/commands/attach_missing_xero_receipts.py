@@ -8,12 +8,14 @@ Jeon Po Jardine's Bazaar, Seoul Noodles TST).
     python manage.py attach_missing_xero_receipts --entity <id> ...       # one company (repeatable)
     python manage.py attach_missing_xero_receipts --apply                 # attach them
 
-Minty keeps no Xero file id for a receipt, so the list asks Xero: for each recorded expense
-transaction of a published report whose line has a receipt, the files on it (one call each, in the
-organisation's budget, waiting out Xero's limit). A transaction with no file is listed. ``--apply``
-attaches the line's first receipt as a publish does (``receipts.attach_receipt``: read from the
-bucket, a HEIC made a JPEG); the transaction itself is never sent again and nothing is deleted (a
-transaction with any file is left alone). A company not connected to Xero, or whose token can't be
+Reports published before 2026-12-29 kept no Xero file id for a receipt, so the list asks Xero:
+for each recorded expense transaction of a published report whose line has receipts, the files on
+it (one call each, in the organisation's budget, waiting out Xero's limit). A transaction holding
+fewer files than its line has receipts is listed (since 2026-12-29 every receipt of a line goes to
+Xero, Payment Request's rule; before, only the first). ``--apply`` sends the line's receipts as a
+publish does (``receipts.attach_receipts``: each in its own name slot, read from the bucket, a HEIC
+made a JPEG; a file Xero already holds by name and size is kept, not sent again); the transaction
+itself is never sent again and nothing is deleted. A company not connected to Xero, or whose token can't be
 had, is skipped and named; a report recorded for another Xero organisation is left out. Ends in an
 error when a receipt it tried, or a transaction it could not check, is still missing. Production
 only on the owner's yes.
@@ -37,6 +39,9 @@ from petty_cash.xero.steps import Run
 
 logger = logging.getLogger(__name__)
 
+#: Seconds the whole run may spend waiting for Xero (the organisation's budget included).
+REPAIR_WAIT_BUDGET = 6 * 3600
+
 
 def _receipts(n: int) -> str:
     return "1 receipt" if n == 1 else f"{n} receipts"
@@ -47,6 +52,8 @@ class _Missing:
     report: Report
     line: ReportExpense
     transaction_id: str
+    receipts: int = 1  # the line's receipts
+    held: int = 0  # the files Xero holds on its transaction
 
 
 @dataclass
@@ -76,11 +83,12 @@ class Command(BaseCommand):
         except ValueError:
             raise CommandError("--since takes a day as YYYY-MM-DD.") from None
         try:
-            with ratelimit.patient():
+            # a repair of many companies waits as long as it takes (2026-12-29: 180 s in all ran out)
+            with ratelimit.patient(budget=REPAIR_WAIT_BUDGET, longest=60):
                 companies = self._companies(entity_ids, since)
                 self._list(companies)
                 todo = [c for c in companies if not c.skipped]
-                count = sum(len(c.missing) for c in todo)
+                count = sum(m.receipts - m.held for c in todo for m in c.missing)
                 unchecked = sum(len(c.unchecked) for c in todo)
                 self.stdout.write(f"\n{_receipts(count)} to attach.")
                 if unchecked:
@@ -124,12 +132,13 @@ class Command(BaseCommand):
                 files = receipts._associations(company.run, item.transaction_id)
                 if files is None:
                     company.unchecked.append(item)
-                elif not files:
+                elif len(files) < item.receipts:
+                    item.held = len(files)
                     company.missing.append(item)
         return [c for c in companies if c.skipped or c.missing or c.unchecked]
 
     def _candidates(self, entity: Entity, reports: list[Report]) -> list[_Missing]:
-        """Each recorded expense transaction (this organisation's) whose line has a receipt."""
+        """Each recorded expense transaction (this organisation's) whose line has receipts."""
         found = []
         for report in reports:
             record = publish_record.load_record(report.id, entity.xero_org_id)
@@ -137,8 +146,9 @@ class Command(BaseCommand):
             if not ids:
                 continue
             for line in ReportExpense.objects.filter(report_id=report.id, id__in=list(ids)):
-                if receipts.first_receipt_key(line):
-                    found.append(_Missing(report, line, str(ids[str(line.id)])))
+                count = len(receipts.receipts_of(line))
+                if count:
+                    found.append(_Missing(report, line, str(ids[str(line.id)]), receipts=count))
         return found
 
     def _list(self, companies: list[_Company]) -> None:
@@ -150,7 +160,7 @@ class Command(BaseCommand):
             self.stdout.write(head)
             for item in company.missing:
                 self.stdout.write(f"  {item.report.transaction_date}  {item.line.description or item.line.item}"
-                                  f"  transaction {item.transaction_id}")
+                                  f"  transaction {item.transaction_id}  ({item.held} of {item.receipts} in Xero)")
             for item in company.unchecked:
                 self.stdout.write(f"  {item.report.transaction_date}  {item.line.description or item.line.item}"
                                   f"  transaction {item.transaction_id}  (Xero didn't answer)")
@@ -161,12 +171,13 @@ class Command(BaseCommand):
         for company in todo:
             for item in company.missing:
                 try:
-                    ok = receipts.attach_receipt(company.run, item.line, item.transaction_id)
+                    outcome = receipts.attach_receipts(company.run, item.line, item.transaction_id, prune=False)
+                    ok = outcome is not None and not outcome.failed
                 except Exception:  # noqa: BLE001 - logged and counted; the next receipt still goes
                     logger.exception("attach_missing_xero_receipts: line %s failed", item.line.id)
                     ok = False
                 if ok:
-                    attached += 1
+                    attached += item.receipts - item.held
                     logger.info("attach_missing_xero_receipts: line=%s transaction=%s attached",
                                 item.line.id, item.transaction_id)
                 else:

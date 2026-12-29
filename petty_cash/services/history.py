@@ -73,7 +73,7 @@ def report_history(entity_id, viewer, *, status=None, start_date=None, end_date=
 CHANGES_SHOWN = 5
 #: A publish attempt is not a change to the report, nor is a submit or a reopen (the History lists them).
 _NOT_CHANGES = (Q(action="published") | Q(action__startswith="publish_failed")
-                | Q(action__in=("submitted", "reopened")))
+                | Q(action__in=("submitted", "reopened", "receipt_not_sent")))
 
 
 def change_text(field: str | None, old: str | None, new: str | None) -> str:

@@ -76,7 +76,6 @@ NAME_TAKEN = "{name} is archived and another contact has its name. Merge them in
 XERO_UNANSWERED = "Xero didn't answer just now. Mind trying again in a moment?"
 #: Xero refusing for its rate limit (429) at the start, when the wait is too long for a person to sit
 #: through (``minty_shared.ratelimit``, 2026-12-23).
-XERO_BUSY = "Xero is busy just now. Wait a minute, then publish again."
 NO_TOKEN_SERVICE = "I couldn't reach Xero to start the publish. Try again in a moment."
 #: Petty Cash Settings not finished (the user, 2026-12-11: the three Petty Cash contacts are set there,
 #: and the app's pop-up links there). ``INCOMPLETE_CONTACTS`` when only contacts are missing.
@@ -203,8 +202,11 @@ def restore_archived(entity: Entity, report: Report, access_token: str, org: str
     - Archived in Xero (asked live; the sync copies only active contacts): merged into another ->
       followed through accounts-api's relink, as before; otherwise the publish is refused, 409
       ``contact_archived`` with the contact (the user, 2026-12-11, replacing the owner's 2026-12-02
-      restore in Xero): Minty never sets it ACTIVE there. Xero or accounts-api not answering -> 503
-      (``XERO_BUSY`` when Xero is refusing for its rate limit).
+      restore in Xero): Minty never sets it ACTIVE there. Xero or accounts-api not answering -> 503.
+      **Xero refusing for its rate limit is not a refusal (2026-12-29):** the start goes on and
+      the rest of the checks are left to the worker, which checks each contact again as it sends
+      it (an archived one fails its entry with ``ARCHIVED_IN_XERO``). On 28 Dec the next day's
+      start was refused 503 while the day before was still publishing.
 
     Every linked contact is asked of Xero before anything changes, so a refusal leaves Xero and
     Minty's rows as they were. A contact not linked yet is searched by name at publish (C1): one
@@ -238,7 +240,11 @@ def restore_archived(entity: Entity, report: Report, access_token: str, org: str
         try:
             found = in_xero(access_token, org, contact.xero_contact_id)
         except XeroContactUnavailable as unavailable:
-            raise PublishRefused(XERO_BUSY if unavailable.status == 429 else XERO_UNANSWERED, 503) from None
+            if unavailable.status == 429:
+                logger.info("Publish: Xero is busy checking report %s's contacts; the worker checks them as "
+                            "it sends", report.id)
+                break
+            raise PublishRefused(XERO_UNANSWERED, 503) from None
         if found is None or str(found.get("ContactStatus") or "ACTIVE").upper() != "ARCHIVED":
             continue  # active, or lost (found or made again at publish)
         target = found.get("MergedToContactID")
@@ -471,12 +477,29 @@ PUBLISH_JOB = "xero_publish_report"
 
 class PublishIncomplete(Exception):
     """Xero took some lines and refused others, or none (a job_error row's class; never raised). Its
-    message is counts only: Xero's reasons name suppliers and accounts and stay in the history."""
+    message is counts only: Xero's reasons name suppliers and accounts and stay in the history. Since
+    2026-12-29 it names the kinds of Xero's refusals (``3 failed: rate limit, refused, 14 published``;
+    ``errors.status_kind``), so the cause is readable from ``ui_event`` (28 Dec: no status anywhere);
+    ``ui_event`` stores no digits, so the exact statuses are on the history's items (``xero_status``)."""
 
     code = "XERO_PUBLISH_FAILED"
 
     def __init__(self, result: dict):
-        super().__init__(f"{result.get('failed')} failed, {result.get('succeeded', 0)} published")
+        kinds: list[str] = []
+        for item in result.get("reason_items") or []:
+            if item.get("xero_status"):
+                kind = pub_err.status_kind(item["xero_status"])
+                if kind not in kinds:
+                    kinds.append(kind)
+        named = f": {', '.join(kinds)}" if kinds else ""
+        super().__init__(f"{result.get('failed')} failed{named}, {result.get('succeeded', 0)} published")
+
+
+#: Seconds a publish worker may spend waiting for Xero in all (2026-12-29): nobody waits on it, and
+#: its waits for the organisation's shared budget count too - 180 s ran out on 4 days of ~20 lines
+#: published one after another, and the rest failed "busy". Each wait is still at most a minute.
+PUBLISH_WAIT_BUDGET = 20 * 60
+PUBLISH_LONGEST_WAIT = 60
 
 
 def _in_background(*args) -> None:
@@ -507,8 +530,10 @@ def run_publish(entity_id, report_id, user_id, prior, republish_all: bool = Fals
                              error_code="XERO_RECONNECT" if unavailable.reconnect else "XERO_UNREACHABLE")
             return
         run = Run(entity=entity, access_token=token.access_token, org=str(token.xero_org_id or entity.xero_org_id),
-                  currency=currency_code(entity_id), recreate_gone=republish_all)
-        with ratelimit.patient():  # a background run waits out Xero's rate limit (2026-12-23)
+                  currency=currency_code(entity_id), recreate_gone=republish_all, report_id=report.id,
+                  user_id=user_id)
+        # a background run waits out Xero's rate limit (2026-12-23) for as long as the work needs (2026-12-29)
+        with ratelimit.patient(budget=PUBLISH_WAIT_BUDGET, longest=PUBLISH_LONGEST_WAIT):
             result = publish_report(run, report, None if republish_all else _retry_filter(report, prior))
         _finish(report_id, user_id, result)
         if result.get("failed", 1):

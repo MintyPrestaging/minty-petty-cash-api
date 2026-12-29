@@ -77,6 +77,8 @@ class FakeXero:
         #: What Xero holds, as a GET answers it: bank transactions and transfers by id. A reconciled
         #: or deleted transaction refuses an update as Xero does ("not of valid status").
         self.held: dict[str, dict] = {}
+        #: ``(method, path, headers)`` of every POST and PUT, recorded before Xero answers.
+        self.headers_sent: list[tuple[str, str, dict]] = []
 
     def reconcile(self, xero_id):
         entry = self.held[xero_id]
@@ -207,9 +209,11 @@ class FakeXero:
 
     def post(self, url, data=None, json=None, files=None, headers=None, timeout=None, **_):
         body = json if json is not None else (files and list(files)) or (data and __import__("json").loads(data))
+        self.headers_sent.append(("POST", self._path(url), dict(headers or {})))
         return self.request("POST", url, body)
 
     def put(self, url, data=None, headers=None, timeout=None, **_):
+        self.headers_sent.append(("PUT", self._path(url), dict(headers or {})))
         return self.request("PUT", url, __import__("json").loads(data))
 
     def delete(self, url, headers=None, timeout=None, **_):
@@ -589,17 +593,20 @@ def test_a_short_rate_limit_at_the_start_is_waited_out(client, mapped, xero, thr
     assert slept == [2.0]
 
 
-def test_a_busy_xero_at_the_start_says_busy_and_starts_nothing(client, mapped, xero, threads, slept):
-    """A person is waiting: a long rate limit is not waited out at the start, and the answer says
-    Xero is busy - not that it didn't answer."""
+def test_a_busy_xero_at_the_start_still_starts_and_the_worker_checks_the_contacts(client, mapped, xero, threads,
+                                                                                  slept):
+    """28 Dec 2026 (4 companies publishing several days in a row): the next day's start was refused 503
+    while the day before was still publishing - its contact check met Xero's rate limit. A person is
+    waiting, so a long rate limit is still not waited out at the start, but it no longer refuses the
+    start: the worker checks each contact as it sends it."""
     xero.answers[("GET", "Contacts/")] = _limited(40)
     report, *_ = _full_day(mapped)
 
     resp = _publish(client, mapped, report.id)
 
-    assert (resp.status_code, resp.json()) == (503, {"error": pub.XERO_BUSY})
-    assert slept == [] and threads == []
-    assert Report.objects.get(id=report.id).publishing_status != "publishing"
+    assert resp.status_code == 202, resp.json()
+    assert slept == [] and len(threads) == 1
+    assert Report.objects.get(id=report.id).publishing_status == "publishing"
 
 
 def test_an_unknown_or_another_companys_report_is_404(client, mapped, xero, threads):
@@ -824,12 +831,13 @@ def test_a_refused_line_fails_the_publish_with_its_reason_and_the_rest_is_record
     # the line's account as the chart names it now (the user's rule, 2026-11-24), not its saved item
     assert items == [{"text": "Expense 'Account 429' HKD\u00a020.00 — contact is archived in Xero", "scope": "expense",
                       "expense_id": str(second.id), "deps": [], "failed_contact_id": "con-sup",
-                      "module": "expenses", "sent_account_code": "429"}]
+                      "module": "expenses", "sent_account_code": "429", "xero_status": 400}]
     assert set(publish_record.load_record(report.id)["objects"]["expenses"]) == {str(first.id)}
-    # A job_error row with counts only: the reason names a contact and stays in the history.
+    # A job_error row with counts and the kind of Xero's answer only (2026-12-29): the reason names a
+    # contact and stays in the history, with Xero's status.
     assert not PG or _job_errors() == [{"service": "petty-cash-api", "job_name": "xero_publish_report",
                               "error_class": "PublishIncomplete", "error_code": "XERO_PUBLISH_FAILED",
-                              "error_message": "<n> failed, <n> published", "entity_id": mapped.entity.id,
+                              "error_message": "<n> failed: refused, <n> published", "entity_id": mapped.entity.id,
                               "user_id": mapped.owner.id}]
 
 
@@ -1255,34 +1263,47 @@ def test_an_unchanged_receipt_is_left_alone_and_a_changed_one_replaced_after(map
     assert order[0] == ("POST", "Files") and order[-1] == ("DELETE", "Files/file-old")
 
 
-def test_the_receipt_row_keeps_xero_s_file_id(mapped, xero):
-    """``report_expense_attachment.xero_attachment_id``: the file Xero holds for the line's first
-    receipt - the one sent, the one left as it was, then its replacement (TESTING, 2026-12-24: never
-    written). A second receipt on the line isn't sent, so its row stays empty."""
+def _uploaded_names(xero) -> list[str]:
+    return [name for m, p, body in xero.calls if m == "POST" and p == "Files" for name in body]
+
+
+def test_every_receipt_of_a_line_goes_to_xero_and_keeps_its_own_file_id(mapped, xero):
+    """Payment Request's rule (the user, 2026-12-29: "Every receipt, like PR"; until then only the first
+    receipt was sent, Flask's): each receipt of a line in its own name slot, each row keeping Xero's id
+    for its own file (``report_expense_attachment.xero_attachment_id``). A republish leaves the
+    unchanged files alone and replaces only the changed one, deleting its old file after."""
     report = _report(mapped, expense_total=10)
     line = _line(mapped, report, "Coffee", 10, receipt="r/coffee.png")
-    extra = Attachment.objects.create(id=uuid.uuid4(), original_name="r2.png", stored_name="r2.png",
-                                      file_path="r/coffee-2.png", file_extension="png")
-    ReportExpenseAttachment.objects.create(report_expense_id=line.id, attachment_id=extra.id, sort_order=5,
-                                           xero_attachment_id="")
+    for n, sort in ((2, 5), (3, 7)):
+        extra = Attachment.objects.create(id=uuid.uuid4(), original_name=f"r{n}.png", stored_name=f"r{n}.png",
+                                          file_path=f"r/coffee-{n}.png", file_extension="png")
+        ReportExpenseAttachment.objects.create(report_expense_id=line.id, attachment_id=extra.id, sort_order=sort)
+    names = ["COFFEE_RECEIPT.png", "COFFEE_RECEIPT_2.png", "COFFEE_RECEIPT_3.png"]
 
     def ids():
         return list(ReportExpenseAttachment.objects.filter(report_expense_id=line.id).order_by("sort_order")
                     .values_list("xero_attachment_id", flat=True))
 
-    _run(mapped, report)
-    first = ids()[0]
-    assert first.startswith("file") and ids()[1] == ""
+    report = _run(mapped, report)
+    assert report.publishing_status == "completed"
+    assert _uploaded_names(xero) == names
+    first = ids()
+    assert all(i.startswith("file") for i in first) and len(set(first)) == 3
 
     transaction_id = next(iter(publish_record.load_record(report.id)["objects"]["expenses"].values()))["id"]
-    xero.attached[transaction_id] = [{"FileId": "file-held", "Name": "COFFEE_RECEIPT.png",
-                                      "Size": len(b"receipt-bytes")}]
+    size = len(b"receipt-bytes")
+    xero.attached[transaction_id] = [{"FileId": f, "Name": n, "Size": size} for f, n in zip(first, names, strict=True)]
+    xero.calls.clear()
     _run(mapped, report)
-    assert ids() == ["file-held", ""]
+    assert _uploaded_names(xero) == [] and ids() == first
 
-    xero.attached[transaction_id] = [{"FileId": "file-held", "Name": "COFFEE_RECEIPT.png", "Size": 1}]
+    xero.attached[transaction_id][1]["Size"] = 1  # the second receipt changed
+    xero.calls.clear()
     _run(mapped, report)
-    assert ids()[0] not in ("", "file-held", first) and ids()[1] == ""
+    assert _uploaded_names(xero) == ["COFFEE_RECEIPT_2.png"]
+    now = ids()
+    assert (now[0], now[2]) == (first[0], first[2]) and now[1] not in ("", first[1])
+    assert [p for m, p, _ in xero.calls if m == "DELETE"] == [f"Files/{first[1]}"]
 
 
 def test_a_supplier_xero_lost_is_made_again_on_the_same_row(mapped, xero):
@@ -1419,6 +1440,88 @@ def test_a_refused_entry_after_the_waits_says_busy(mapped, xero, slept):
     report = _run(mapped, report)
 
     assert any(steps.XERO_BUSY in t for t in _failure_texts(report))
+
+
+def test_a_long_run_waits_past_three_minutes_and_finishes(mapped, xero, slept):
+    """28 Dec 2026: several days published one after another shared the organisation's budget, and a
+    worker's 180 s of waiting in all ran out - the rest failed "busy" (``PublishIncomplete``). A
+    publish worker now waits as long as the work needs (20 min in all), a minute a wait at most."""
+    report, *_ = _full_day(mapped)
+    xero.answers[("POST", "BankTransactions")] = [_limited(60), _limited(60)]
+    xero.answers[("POST", "Files")] = [_limited(60), _limited(60)]
+
+    report = _run(mapped, report)
+
+    assert report.publishing_status == "completed"
+    assert sum(slept) == 240
+
+
+# ---- the Idempotency-Key of a create (2026-12-29, Payment Request's rule) --------------------------
+
+
+def _created_with_keys(xero) -> list[tuple[str, str | None]]:
+    return [(p, h.get("Idempotency-Key")) for m, p, h in xero.headers_sent
+            if p in ("BankTransactions", "BankTransfers", "Invoices")]
+
+
+def test_every_create_sends_its_own_idempotency_key_and_an_update_none(mapped, xero):
+    report, *_ = _full_day(mapped)
+
+    _run(mapped, report)
+
+    created = _created_with_keys(xero)
+    assert {p for p, _ in created} == {"BankTransactions", "BankTransfers", "Invoices"}
+    keys = [k for _, k in created]
+    assert all(keys) and len(set(keys)) == len(keys)
+
+    xero.headers_sent.clear()
+    _run(mapped, report)  # a republish updates what it made
+    assert _created_with_keys(xero) == []
+    assert not any("Idempotency-Key" in h for m, p, h in xero.headers_sent)
+
+
+def test_a_create_whose_answer_was_lost_sends_the_same_key_again(mapped, xero):
+    """Xero may have made the transaction when its answer was lost: the next publish sends the same
+    key, so Xero answers what it made instead of making a second one."""
+    report = _report(mapped, expense_total=10)
+    _line(mapped, report, "Coffee", 10)
+    xero.answers[("POST", "BankTransactions")] = [requests.ReadTimeout("lost")]
+
+    assert _run(mapped, report).publishing_status == "failed"
+    assert "pending" in publish_record.load_record(report.id)
+
+    report = _run(mapped, report, prior="failed")
+
+    assert report.publishing_status == "completed"
+    [(_, lost), (_, again)] = _created_with_keys(xero)
+    assert lost == again
+    assert "pending" not in publish_record.load_record(report.id)
+
+
+def test_a_changed_line_after_a_lost_answer_is_a_new_key(mapped, xero):
+    report = _report(mapped, expense_total=10)
+    line = _line(mapped, report, "Coffee", 10)
+    xero.answers[("POST", "BankTransactions")] = [_Response(503, {"Message": "unavailable"})]
+    _run(mapped, report)
+    ReportExpense.objects.filter(id=line.id).update(amount=12)
+
+    _run(mapped, report, prior="failed")
+
+    [(_, lost), (_, again)] = _created_with_keys(xero)
+    assert lost != again
+
+
+def test_a_transaction_made_again_after_a_delete_in_xero_is_a_new_key(mapped, xero):
+    report = _report(mapped, expense_total=10)
+    line = _line(mapped, report, "Coffee", 10)
+    _run(mapped, report)
+    old = publish_record.load_record(report.id)["objects"]["expenses"][str(line.id)]["id"]
+    xero.delete_in_xero(old)
+
+    _run(mapped, report, republish_all=True)
+
+    [(_, first), (_, again)] = _created_with_keys(xero)
+    assert first != again
 
 
 # ---- GET /reports/{id}/publishing-status -----------------------------------------------------

@@ -39,7 +39,6 @@ from petty_cash.xero.contacts import (
     xero_id_for,
 )
 from petty_cash.xero.errors import (
-    RECEIPT_NOT_IN_XERO,
     XERO_AUTH_EXPIRED,
     XERO_BUSY,
     XERO_CURRENCY,
@@ -51,7 +50,7 @@ from petty_cash.xero.errors import (
     currency_refusal,
     translate_xero_error,
 )
-from petty_cash.xero.receipts import attach_receipt
+from petty_cash.xero.receipts import attach_receipts
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -94,6 +93,10 @@ class Run:
     #: Republish all (the user, 2026-12-24): an entry deleted in Xero is made again. Otherwise it
     #: fails with ``XERO_DELETED`` and the record keeps its id, so the person is asked first.
     recreate_gone: bool = False
+    #: The report and the person publishing: the creates' Idempotency-Key slots and the job_error
+    #: rows of a receipt that didn't upload (2026-12-29). None outside a publish (unpublish, repair).
+    report_id: object = None
+    user_id: object = None
 
 
 def _amount(value) -> float:
@@ -143,8 +146,12 @@ def _contact_id(run: Run, contact) -> tuple[str | None, str]:
     return found, CONTACT_NOT_IN_XERO.format(name=contact.name)
 
 
-def _module_error(run: Run, label: str, reason: str, meta: dict | None = None) -> None:
+def _module_error(run: Run, label: str, reason: str, meta: dict | None = None, *, status: int | None = None) -> None:
+    """One reason for ``label``. ``status``: Xero's HTTP status for it (429 for a busy Xero, as its
+    rate limit answers), kept on the item so the cause can be read later (2026-12-29)."""
     meta = meta or {}
+    if status is None and reason == XERO_BUSY:
+        status = 429
     if reason in _CAUSES and not meta.get("cause"):
         meta = {**meta, "cause": _CAUSES[reason]}
     if reason == XERO_CURRENCY:
@@ -154,7 +161,7 @@ def _module_error(run: Run, label: str, reason: str, meta: dict | None = None) -
     run.pfr.add_module_error(label, reason, scope=meta.get("scope"), expense_id=meta.get("expense_id"),
                              deps=meta.get("deps"), failed_contact_id=meta.get("failed_contact_id"),
                              module=meta.get("module"), cause=meta.get("cause"),
-                             sent_account_code=meta.get("sent_account_code"))
+                             sent_account_code=meta.get("sent_account_code"), xero_status=status)
 
 
 def _existing_id(entry, expected_type: str) -> str | None:
@@ -175,9 +182,10 @@ def _record(run: Run, report, module: str, xero_id, object_type: str, **extra) -
 
 def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank_account_id, line_items,
                      label: str, meta: dict, subject: str = "contact", existing_id=None,
-                     contact_name: str | None = None):
+                     contact_name: str | None = None, replaces=None):
     """Post (or, with ``existing_id``, update) a bank transaction. Its id (or True) or False.
-    ``purpose`` names its reference: ``expense``, ``discrepancy``, else a withdrawal."""
+    ``purpose`` names its reference: ``expense``, ``discrepancy``, else a withdrawal. ``replaces``:
+    the id of the transaction deleted in Xero this one is made again for (its own Idempotency-Key)."""
     if not run.currency:
         logger.error("Publish: company %s has no currency; %s not posted", run.entity.id, label)
         _module_error(run, label, NO_CURRENCY, meta)
@@ -207,7 +215,13 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
         if existing_id:
             transaction["bankTransactionID"] = existing_id
         path = f"BankTransactions/{existing_id}" if existing_id else "BankTransactions"
-        response = client.post(path, run.access_token, run.org, {"bankTransactions": [transaction]})
+        payload = {"bankTransactions": [transaction]}
+        if existing_id:
+            response = client.post(path, run.access_token, run.org, payload)
+        else:
+            response = _create(run, _slot(meta), payload, replaces,
+                               lambda key: client.post(path, run.access_token, run.org, payload,
+                                                       extra_headers={"Idempotency-Key": key}))
     except requests.Timeout as exc:
         logger.error("Publish: Xero did not answer a bank transaction: %s", exc)
         _module_error(run, label, "Xero did not respond, please try again", meta)
@@ -234,7 +248,8 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
                 logger.warning("Publish: transaction %s is gone from Xero; %s made again", existing_id, label)
                 return bank_transaction(run, day, kind=kind, purpose=purpose, contact_id=given_contact,
                                         bank_account_id=bank_account_id, line_items=line_items, label=label,
-                                        meta=meta, subject=subject, contact_name=contact_name)
+                                        meta=meta, subject=subject, contact_name=contact_name,
+                                        replaces=existing_id)
             if state == "here" and _same_transaction(found, transaction, day):
                 # reconciled (or locked) but already as Minty has it: nothing to change (the user,
                 # 2026-12-24)
@@ -248,7 +263,8 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
         elif existing_id and "not of valid status" in (response.text or "").lower():
             why = XERO_NOT_CHANGEABLE
         _module_error(run, label, why,
-                      meta if why in _RECHECKED_REFUSALS or why in _CAUSES else {**meta, "cause": "refused"})
+                      meta if why in _RECHECKED_REFUSALS or why in _CAUSES else {**meta, "cause": "refused"},
+                      status=response.status_code)
         return False
     created = client.parse_id(response.text, "BankTransactions", "BankTransactionID")
     return created or True
@@ -319,22 +335,57 @@ def _same_transfer(found: dict, from_account, to_account, amount, day) -> bool:
             and xero_date(found.get("DateString") or found.get("Date")) == day)
 
 
-def _receipt_in_xero(run: Run, line: ReportExpense, transaction_id, label: str, meta: dict) -> bool:
-    """The line's receipt on its transaction. False when it did not reach Xero: the line fails with
-    a reason (2026-12-24; before, the report read published with a transaction missing its receipt)
-    while the transaction stays recorded, so publishing again updates it and sends the receipt."""
+#: The job_error of a receipt that didn't upload (2026-12-29, the QA ticket), Payment Request's code.
+ATTACHMENT_NOT_SENT = "XERO_ATTACHMENT_NOT_SENT"
+#: Its job name: a publish's, or "Upload again"'s.
+PUBLISH_JOB = "xero_publish_report"
+
+
+class ReceiptNotSent(Exception):
+    """A receipt Xero didn't take (a job_error row's class; never raised). Xero's answer as words only
+    (``errors.status_kind``; ``ui_event`` keeps no digits or ids): the file's name stays in the
+    report's History."""
+
+    code = ATTACHMENT_NOT_SENT
+
+    def __init__(self, status):
+        super().__init__(f"receipt not in Xero: {pub_err.status_kind(status)}")
+
+
+def receipts_to_xero(run: Run, line: ReportExpense, transaction_id, *, only_rows=None,
+                     job: str = PUBLISH_JOB) -> int:
+    """The line's receipts on its transaction; how many didn't upload. A receipt that doesn't reach
+    Xero no longer fails the line (2026-12-29, the user: "Match Payment Request"): the transaction is
+    published and each such receipt is written down - a History row naming it, a job_error
+    ``XERO_ATTACHMENT_NOT_SENT``, a log line - and its row keeps no Xero id, so the report shows
+    "Published, but 1 receipt didn't upload" and "Upload again" sends it to the same transaction."""
+    from minty_db.models import ReportHistory
+    from minty_shared.django.ui_events import record_job_error
+
     if transaction_id is True:  # Xero's answer named no transaction: nothing to put a receipt on
-        return True
+        return 0
     try:
-        attached = attach_receipt(run, line, transaction_id)
+        outcome = attach_receipts(run, line, transaction_id, only_rows=only_rows)
     except Exception:
-        logger.exception("Publish: attaching the receipt for line %s failed", line.id)
-        attached = False
-    if attached is False:
-        logger.warning("Publish: transaction %s made, its receipt not in Xero; the line fails", transaction_id)
-        _module_error(run, label, RECEIPT_NOT_IN_XERO, {**meta, "cause": "receipt"})
-        return False
-    return True
+        logger.exception("Publish: attaching the receipts for line %s failed", line.id)
+        outcome = None
+        failed = [(row.row_id, None, None) for row in _rows_without_id(line, only_rows)]
+    else:
+        failed = [(f.row_id, f.name, f.status) for f in (outcome.failed if outcome else [])]
+    for row_id, name, status in failed:
+        logger.warning("Publish: transaction %s stands, receipt %s of line %s not in Xero (Xero status %s)",
+                       transaction_id, row_id, line.id, status)
+        ReportHistory.objects.create(report_id=line.report_id, user_id=run.user_id, action="receipt_not_sent",
+                                     field_changed="receipt", new_value=name or _item(line))
+        record_job_error(job, ReceiptNotSent(status), entity_id=run.entity.id,
+                         user_id=run.user_id, error_code=ATTACHMENT_NOT_SENT)
+    return len(failed)
+
+
+def _rows_without_id(line: ReportExpense, only_rows=None):
+    from petty_cash.xero.receipts import receipts_of
+
+    return [r for r in receipts_of(line) if only_rows is None or str(r.row_id) in only_rows]
 
 
 def _delete_transfer(run: Run, transfer_id: str) -> tuple[bool, str | None]:
@@ -392,7 +443,9 @@ def bank_transfer(run: Run, report, day, *, from_account, to_account, amount, pu
         if module:
             publish_record.forget_object(report.id, module)
     try:
-        response = client.post("BankTransfers", run.access_token, run.org, payload)
+        response = _create(run, _slot(meta), payload, existing_id,
+                           lambda key: client.post("BankTransfers", run.access_token, run.org, payload,
+                                                   extra_headers={"Idempotency-Key": key}))
     except requests.RequestException as exc:
         logger.error("Publish: Xero unreachable for a transfer (%s): %s", label, exc)
         _module_error(run, label, "Xero rejected this entry", meta)
@@ -400,16 +453,43 @@ def bank_transfer(run: Run, report, day, *, from_account, to_account, amount, pu
     if response.status_code != 200:
         logger.error("Publish: Xero refused a transfer (%s): %s %s", label, response.status_code,
                      (response.text or "")[:500])
-        _module_error(run, label, translate_xero_error(response.status_code, response.text, subject="account"), meta)
+        _module_error(run, label, translate_xero_error(response.status_code, response.text, subject="account"), meta,
+                      status=response.status_code)
         return False
     return client.parse_id(response.text, "BankTransfers", "BankTransferID") or True
 
 
 def _invoice_call(run: Run, payload: dict, existing_id=None) -> requests.Response:
-    """PUT /Invoices creates; POST /Invoices/{id} updates in place (a republish)."""
+    """PUT /Invoices creates (with its Idempotency-Key); POST /Invoices/{id} updates in place (a republish)."""
     if existing_id:
         return client.post(f"Invoices/{existing_id}", run.access_token, run.org, payload)
-    return client.put("Invoices", run.access_token, run.org, payload)
+    return _create(run, "invoices:", payload, None,
+                   lambda key: client.put("Invoices", run.access_token, run.org, payload,
+                                          extra_headers={"Idempotency-Key": key}))
+
+
+def _slot(meta: dict) -> str:
+    """An entry's place in the report, for its Idempotency-Key: the step, and the line for an expense."""
+    return f"{meta.get('module') or ''}:{meta.get('expense_id') or ''}"
+
+
+def _create(run: Run, slot: str, payload, replaces, send) -> requests.Response:
+    """``send(key)`` a create with its ``Idempotency-Key`` (2026-12-29, Payment Request's rule): the key
+    of the lost attempt that sent exactly this (``publish_record.create_key``), else a new one. Xero
+    not answering, or failing with a 5xx, keeps the key for the next attempt; any other answer drops it.
+    A retry after Xero's rate limit goes with the same headers, so the same key."""
+    sent = publish_record.digest(payload, replaces)
+    key = publish_record.create_key(run.report_id, slot, sent)
+    try:
+        response = send(key)
+    except requests.RequestException:
+        publish_record.keep_key(run.report_id, slot, key, sent)
+        raise
+    if response.status_code >= 500:
+        publish_record.keep_key(run.report_id, slot, key, sent)
+    else:
+        publish_record.drop_key(run.report_id, slot)
+    return response
 
 
 # ---- the steps -------------------------------------------------------------------------------
@@ -525,7 +605,8 @@ def cash_sales(run: Run, report: Report, lines, existing) -> tuple[int, int]:
             logger.error("Publish: Xero refused the cash sales invoice: %s %s", response.status_code,
                          (response.text or "")[:500])
             _module_error(run, label,
-                          translate_xero_error(response.status_code, response.text, subject="account"), meta)
+                          translate_xero_error(response.status_code, response.text, subject="account"), meta,
+                          status=response.status_code)
             return 0, 1
         made = client.parse_id(response.text, "Invoices", "InvoiceID") or True
         _record(run, report, "invoices", made, "INVOICE")
@@ -598,10 +679,12 @@ def expenses(run: Run, report: Report, existing: dict, only_ids=None) -> tuple[i
                 _module_error(run, label, "Xero rejected this entry", meta)
                 made = False
             if made:
+                # ``receipts``: this publish sends every receipt and keeps their Xero ids, so a row
+                # with none is one that didn't upload ("Upload again", 2026-12-29)
                 publish_record.record_object(report.id, run.org, "expenses", made, source_id=str(line.id),
-                                             object_type="BANK_TRANSACTION")
-                if _receipt_in_xero(run, line, made, label, meta):
-                    succeeded += 1
+                                             object_type="BANK_TRANSACTION", receipts=True)
+                receipts_to_xero(run, line, made)
+                succeeded += 1
         failed = len(lines) - succeeded
         logger.info("Publish: %s/%s expense line(s) in Xero for report %s", succeeded, len(lines), report.id)
         return succeeded, failed

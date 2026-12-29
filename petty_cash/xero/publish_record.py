@@ -18,8 +18,10 @@ must be remembered even if a later step fails.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import uuid
 
 from django.db import DatabaseError
 from django.utils import timezone
@@ -132,6 +134,58 @@ def forget_object(report_id, module: str, *, source_id=None) -> None:
                 record["objects"].pop(module, None)
     else:
         record["objects"].pop(module, None)
+    _save(report_id, record)
+
+
+# ---- Idempotency-Key of a create (2026-12-29, Payment Request's rule) ---------------------------
+#
+# Every create (bank transaction, transfer, cash sales invoice) sends an ``Idempotency-Key``. The key
+# is new each time, except after a create whose answer was lost (Xero unreachable, a timeout, a 5xx):
+# then it is kept under ``record["pending"][slot]`` with the digest of what was sent, and the next
+# create of the same slot with the same payload sends it again - Xero answers what it made the first
+# time instead of making a second one. Any answer from Xero clears it. Kept only after a lost answer,
+# so a report that never reached Xero gets no row on the normal path.
+
+
+def digest(payload, replaces=None) -> str:
+    """What a create sent, as one string: the payload and the entry it replaces (a re-create after a
+    delete in Xero is a new entry, never the deleted one's answer)."""
+    return hashlib.sha256(json.dumps([payload, str(replaces or "")], sort_keys=True, default=str)
+                          .encode()).hexdigest()
+
+
+def create_key(report_id, slot: str, sent_digest: str) -> str:
+    """The key of this create: the lost attempt's when it sent exactly this, else a new one."""
+    if report_id:
+        entry = (load_record(report_id).get("pending") or {}).get(slot)
+        if isinstance(entry, dict) and entry.get("digest") == sent_digest and entry.get("key"):
+            logger.info("Publish: report %s %s sends again with the key of its unanswered attempt", report_id, slot)
+            return str(entry["key"])
+    return str(uuid.uuid4())
+
+
+def keep_key(report_id, slot: str, key: str, sent_digest: str) -> None:
+    """Xero's answer to the create was lost: keep its key for the next attempt."""
+    if not report_id:
+        return
+    record = load_record(report_id)
+    pending = record.get("pending") if isinstance(record.get("pending"), dict) else {}
+    pending[slot] = {"key": key, "digest": sent_digest}
+    record["pending"] = pending
+    _save(report_id, record)
+
+
+def drop_key(report_id, slot: str) -> None:
+    """Xero answered the create: the kept key, if any, is done with."""
+    if not report_id:
+        return
+    record = load_record(report_id)
+    pending = record.get("pending")
+    if not isinstance(pending, dict) or slot not in pending:
+        return
+    pending.pop(slot)
+    if not pending:
+        record.pop("pending")
     _save(report_id, record)
 
 

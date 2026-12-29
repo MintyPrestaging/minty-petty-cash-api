@@ -1,9 +1,15 @@
-"""A line's receipt on its Xero bank transaction, through Xero's Files API - Flask's ``publish.py``
-``upload_each_file`` and helpers (Phase 3 of the Flask retirement, 2026-11-05).
+"""A line's receipts on its Xero bank transaction, through Xero's Files API.
 
-Republishing runs every step again, so the order is: leave the receipt alone when Xero already
-holds exactly it (one file, same name and size); otherwise attach the new file and only then
-delete the old ones, so a failed upload never leaves the transaction with none.
+**Every receipt of the line goes (2026-12-29, the user: "Every receipt, like PR"; Payment Request
+and Petty Cash work alike):** each in its own name slot - ``<stem>.<ext>``, then ``<stem>_2.<ext>``,
+``<stem>_3.<ext>`` in the line's order (Payment Request's ``_attachment_slots``) - so no file
+overwrites another, and each row keeps Xero's id for its own file (``xero_attachment_id``). Until
+then only the first receipt was sent (Flask's rule).
+
+Republishing runs every step again, so per name: leave the receipt alone when Xero already holds
+exactly it (one file of that name, same size); otherwise attach the new file. Only when every
+receipt is in Xero are the files no receipt names any more deleted (add then delete), so a failed
+upload never leaves the transaction with fewer files than before.
 
 Xero takes no HEIC: an iPhone photo kept as HEIC is sent as ``<name>.jpg``, made on the fly
 (``minty_shared.images.for_xero``; the user, 2026-11-24). The same photo always makes the same
@@ -11,7 +17,9 @@ JPEG, so a republish still sees Xero's file as unchanged. Every other receipt go
 
 A bucket read that fails is read again (``BUCKET_PAUSES``; 2026-12-24: Noodle Town's receipt was
 posted without its file after one closed connection); a file the bucket does not have is not.
-``attach_receipt`` tells the step whether the receipt is in Xero, so one that is not fails its line.
+``attach_receipts`` says which receipts did not reach Xero and Xero's status for each; the step
+records them (the report still publishes - Payment Request's rule, 2026-12-29) and the person sends
+them again with "Upload again" (``services/receipt_resend.py``).
 """
 
 from __future__ import annotations
@@ -19,6 +27,7 @@ from __future__ import annotations
 import logging
 import mimetypes
 import time
+from dataclasses import dataclass, field
 
 import requests
 from botocore.exceptions import ClientError
@@ -37,6 +46,32 @@ RECEIPT_LIMIT = 32 * 1024 * 1024
 #: Seconds between tries of a bucket read that failed: 3 tries in all.
 BUCKET_PAUSES = (1, 3)
 _NOT_IN_BUCKET = frozenset({"NoSuchKey", "404", "NotFound"})
+
+
+@dataclass
+class Receipt:
+    """One receipt of a line: its ``report_expense_attachment`` row and its file in the bucket."""
+
+    row_id: object
+    key: str
+
+
+@dataclass
+class Failed:
+    """A receipt that did not reach Xero: its row, the name it was sent under, Xero's status (None
+    when Xero never answered - the bucket, a HEIC that would not convert, no connection)."""
+
+    row_id: object
+    name: str
+    status: int | None
+
+
+@dataclass
+class Outcome:
+    """What ``attach_receipts`` did for a line: how many receipts Xero now holds, and those it doesn't."""
+
+    in_xero: int = 0
+    failed: list[Failed] = field(default_factory=list)
 
 
 def _pause(seconds: float) -> None:
@@ -70,13 +105,26 @@ def _headers(run, **extra) -> dict[str, str]:
             "Accept": "application/json", **extra}
 
 
+def receipts_of(line) -> list[Receipt]:
+    """The line's receipts in their order on the line (deleted files left out)."""
+    rows = list(ReportExpenseAttachment.objects.filter(report_expense_id=line.id).order_by("sort_order", "created_at")
+                .values_list("id", "attachment_id"))
+    if not rows:
+        return []
+    paths = dict(Attachment.objects.filter(id__in=[a for _, a in rows]).exclude(is_deleted=True)
+                 .values_list("id", "file_path"))
+    return [Receipt(row_id, paths[attachment_id]) for row_id, attachment_id in rows if paths.get(attachment_id)]
+
+
 def first_receipt_key(line) -> str | None:
     """The line's first receipt (by its order on the line)."""
-    link = (ReportExpenseAttachment.objects.filter(report_expense_id=line.id).order_by("sort_order")
-            .values_list("attachment_id", flat=True).first())
-    if link is None:
-        return None
-    return Attachment.objects.filter(id=link).values_list("file_path", flat=True).first()
+    found = receipts_of(line)
+    return found[0].key if found else None
+
+
+def slot_name(stem: str, ext: str, index: int) -> str:
+    """The name of the line's ``index``-th receipt (0-based) in Xero: ``LUNCH.png``, ``LUNCH_2.png``…"""
+    return f"{stem}.{ext}" if index == 0 else f"{stem}_{index + 1}.{ext}"
 
 
 def _associations(run, object_id) -> list[dict] | None:
@@ -98,49 +146,55 @@ def _associations(run, object_id) -> list[dict] | None:
     return [a for a in found if (a or {}).get("FileId")]
 
 
-def _already_attached(associations: list[dict], name: str, data: bytes) -> bool:
-    if len(associations) != 1 or (associations[0].get("Name") or "") != name:
-        return False
+def _held_unchanged(associations: list[dict], name: str, data: bytes) -> str | None:
+    """The FileId of Xero's file when it holds exactly this receipt under ``name`` (one file of the
+    name, same size), else None."""
+    named = [a for a in associations if (a.get("Name") or "") == name]
+    if len(named) != 1:
+        return None
     try:
-        return int(associations[0].get("Size") or -1) == len(data)
+        return named[0]["FileId"] if int(named[0].get("Size") or -1) == len(data) else None
     except (TypeError, ValueError):
-        return False
+        return None
 
 
-def _upload(run, name: str, data: bytes, content_type: str) -> str | None:
+def _upload(run, name: str, data: bytes, content_type: str) -> tuple[str | None, int | None]:
+    """``(FileId, None)``, or ``(None, Xero's status)`` (None when Xero never answered)."""
     try:
         # The multipart part name must be the file name, extension and all, or Xero refuses it.
         response = send("post", f"{FILES_API}/Files", headers=_headers(run),
                         files={name: (name, data, content_type)}, timeout=(10, 60))
     except requests.RequestException as exc:
         logger.error("Publish: uploading %s to Xero failed: %s", name, exc)
-        return None
+        return None, None
     if response.status_code not in (200, 201):
         logger.error("Publish: Xero refused file %s: %s %s", name, response.status_code, (response.text or "")[:300])
-        return None
+        return None, response.status_code
     try:
         body = response.json() or {}
     except ValueError:
         logger.error("Publish: Xero's file answer for %s was not JSON", name)
-        return None
+        return None, response.status_code
     file_id = body.get("FileId") or body.get("Id")
     if not file_id:
         logger.error("Publish: Xero gave no FileId for %s", name)
-    return file_id or None
+        return None, response.status_code
+    return file_id, None
 
 
-def _associate(run, file_id: str, object_id: str) -> bool:
+def _associate(run, file_id: str, object_id: str) -> int | None:
+    """Link the file to the transaction: None when done, else Xero's status (0 when Xero never answered)."""
     try:
         response = send("post", f"{FILES_API}/Files/{file_id}/Associations",
                         headers=_headers(run, **{"Content-Type": "application/json"}),
                         json={"ObjectId": str(object_id), "ObjectGroup": "BankTransaction"}, timeout=(10, 30))
     except requests.RequestException as exc:
         logger.error("Publish: attaching file %s to %s failed: %s", file_id, object_id, exc)
-        return False
+        return 0
     if response.status_code in (200, 201):
-        return True
+        return None
     logger.error("Publish: Xero refused attaching file %s to %s: %s", file_id, object_id, response.status_code)
-    return False
+    return response.status_code
 
 
 def _delete(run, file_ids: list[str]) -> None:
@@ -153,43 +207,66 @@ def _delete(run, file_ids: list[str]) -> None:
             logger.warning("Publish: deleting Xero file %s failed: %s", file_id, exc)
 
 
-def attach_receipt(run, line, transaction_id: str) -> bool | None:
-    """Put the line's first receipt on its bank transaction: True when Xero has it (attached now, or
-    unchanged), None when the line has no receipt, False (logged) when it did not reach Xero - the
-    transaction itself stands either way; the step fails the line so a republish sends it."""
-    key = first_receipt_key(line)
-    if not key:
-        logger.info("Publish: line %s has no receipt", line.id)
-        return None
-    name = (safe_stem(line.description or line.item) or "RECEIPT") + "." + key.split(".")[-1]
-    data = _read_from_bucket(key)
+def _prepared(line, receipt: Receipt, index: int) -> tuple[str, bytes | None, str]:
+    """The receipt as it goes to Xero: ``(name, bytes or None when it can't be had, content type)``."""
+    stem = safe_stem(line.description or line.item) or "RECEIPT"
+    name = slot_name(stem, receipt.key.split(".")[-1], index)
+    data = _read_from_bucket(receipt.key)
     if data is None:
-        return False
+        return name, None, ""
     try:
         # Xero takes no HEIC: an iPhone photo goes as <name>.jpg, made now (the user, 2026-11-24)
         data, content_type, name = images.for_xero(
             data, mimetypes.guess_type(name)[0] or "application/octet-stream", name)
     except images.ImageError as exc:
-        logger.error("Publish: receipt %s (HEIC) could not be made a JPEG for Xero: %s", key, exc)
-        return False
+        logger.error("Publish: receipt %s (HEIC) could not be made a JPEG for Xero: %s", receipt.key, exc)
+        return name, None, ""
+    return name, data, content_type
+
+
+def attach_receipts(run, line, transaction_id: str, *, only_rows=None, prune: bool = True) -> Outcome | None:
+    """Put the line's receipts on its bank transaction. None when the line has no receipt; else
+    the ``Outcome`` (every failure logged). The transaction itself stands either way.
+
+    ``only_rows``: the rows to send ("Upload again": the ones Xero has no id for); the others are
+    neither sent nor deleted. ``prune``: delete the transaction's files no receipt names any more,
+    once every receipt is in Xero (never on "Upload again" or the repair)."""
+    found = receipts_of(line)
+    if not found:
+        logger.info("Publish: line %s has no receipt", line.id)
+        return None
     existing = _associations(run, transaction_id)
-    if existing is not None and _already_attached(existing, name, data):
-        logger.info("Publish: the receipt on %s is unchanged", transaction_id)
-        _remember_file(line, existing[0]["FileId"])
-        return True
-    file_id = _upload(run, name, data, content_type)
-    if not file_id or not _associate(run, file_id, transaction_id):
-        return False
-    _delete(run, [a["FileId"] for a in (existing or []) if a["FileId"] != file_id])
-    _remember_file(line, file_id)
-    logger.info("Publish: receipt attached to %s (file %s)", transaction_id, file_id)
-    return True
+    outcome = Outcome()
+    kept: set[str] = set()
+    for index, receipt in enumerate(found):
+        if only_rows is not None and str(receipt.row_id) not in only_rows:
+            continue
+        name, data, content_type = _prepared(line, receipt, index)
+        if data is None:
+            outcome.failed.append(Failed(receipt.row_id, name, None))
+            continue
+        held = _held_unchanged(existing, name, data) if existing is not None else None
+        if held:
+            logger.info("Publish: receipt %s on %s is unchanged", name, transaction_id)
+            _remember_file(receipt.row_id, held)
+            kept.add(held)
+            outcome.in_xero += 1
+            continue
+        file_id, status = _upload(run, name, data, content_type)
+        if file_id:
+            status = _associate(run, file_id, transaction_id)
+        if not file_id or status is not None:
+            outcome.failed.append(Failed(receipt.row_id, name, status or None))
+            continue
+        _remember_file(receipt.row_id, file_id)
+        kept.add(file_id)
+        outcome.in_xero += 1
+        logger.info("Publish: receipt %s attached to %s (file %s)", name, transaction_id, file_id)
+    if prune and only_rows is None and not outcome.failed and existing:
+        _delete(run, [a["FileId"] for a in existing if a["FileId"] not in kept])
+    return outcome
 
 
-def _remember_file(line, file_id: str) -> None:
-    """Xero's id for the line's first receipt on its row (``xero_attachment_id``; TESTING, 2026-12-24:
-    never written). Only the first receipt is sent, so the line's other rows keep theirs empty."""
-    row = (ReportExpenseAttachment.objects.filter(report_expense_id=line.id).order_by("sort_order")
-           .values_list("id", flat=True).first())
-    if row is not None:
-        ReportExpenseAttachment.objects.filter(id=row).update(xero_attachment_id=str(file_id)[:36])
+def _remember_file(row_id, file_id: str) -> None:
+    """Xero's id for the receipt's file on its own row (``xero_attachment_id``)."""
+    ReportExpenseAttachment.objects.filter(id=row_id).update(xero_attachment_id=str(file_id)[:36])

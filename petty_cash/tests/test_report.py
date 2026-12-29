@@ -66,6 +66,30 @@ def _delete(client, shop, report_id, user=None):
 # --- the Daily Report --------------------------------------------------------------------------------
 
 
+def test_a_supplier_archived_in_xero_is_marked_only_while_the_report_isnt_in_xero(client, shop, notes):
+    """Tonari's "Cash Memo" (the user, 2026-12-29; TESTING's finding 1): a line on a supplier Xero archived
+    says so while the report is not in Xero (submitted, partly published, or changed since); a report in
+    Xero and unchanged needs no publish, so nothing is said - as a published Payment Request."""
+    from minty_db.models import XeroContact, XeroContactSync
+
+    report = _submitted(client, shop, notes)
+    org = "11111111-2222-3333-4444-555555555555"
+    memo = XeroContactSync.objects.create(entity_id=shop.entity.id, name="Cash Memo", xero_contact_id="xc-memo",
+                                          xero_org_id=org)
+    XeroContact.objects.create(entity_id=shop.entity.id, xero_org_id=org, xero_guid="xc-memo", name="Cash Memo",
+                               status="ARCHIVED")
+    ReportExpense.objects.filter(report_id=report.id).update(contact_id=memo.id)
+
+    [line] = _get(client, shop, report.id).json()["expenses"]["lines"]
+    assert line["supplier"]["archived_in_xero"] is True
+
+    _set(report, xero_integrated=True, publishing_status="completed")
+    [line] = _get(client, shop, report.id).json()["expenses"]["lines"]
+    assert line["supplier"] == {"id": "xc-memo", "name": "Cash Memo"}
+
+
+
+
 def test_the_daily_report_brings_the_day_and_what_may_be_done(client, shop, notes):
     report = _submitted(client, shop, notes)
 

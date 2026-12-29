@@ -300,7 +300,10 @@ until then they were asked of Flask's `POST /api/internal/xero/publish-reasons`.
   `ARCHIVED` (accounts-api's sync, from Xero's by-id answer; Minty's row stays active) is off every
   picker (`expenses.suppliers`, `contact_archived_in_xero()`), and where it is still used it says so: a
   line's `supplier` carries `archived_in_xero: true` (`lines_payload`: the Expenses step, the submitted
-  report's page and a saved line; one query per screen, `contacts_archived_in_xero`), and a saved Petty
+  report's page and a saved line; one query per screen, `contacts_archived_in_xero`) - on the report's
+  page only while the report isn't in Xero (`mark_archived=not report.xero_integrated`; TESTING
+  2026-12-29: a published, unchanged report was marked, Payment Request leaves a published bill
+  unmarked, and Payment Request is the model), and a saved Petty
   Cash Settings contact reads `archived` (`xero_cards._contact` / `minty_read`) and is off that card's
   options. Xero listing it again sets the copy back and every mark clears.
 

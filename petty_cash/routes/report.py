@@ -182,7 +182,8 @@ def report_payload(request, report: Report) -> dict:
         "kpis": figures["kpis"],
         "sales": {**figures["sales"], "yesterday_total": yesterday, "history": history},
         "expenses": {
-            "lines": lines_payload(expense_lines),
+            # a supplier archived in Xero is said only while the report isn't in Xero (2026-12-29)
+            "lines": lines_payload(expense_lines, mark_archived=not report.xero_integrated),
             "total": out(sum((cents(line.amount) for line in expense_lines), Decimal("0.00"))),
         },
         # for the read-only step views; not in report_figures, so the share page has neither:

@@ -114,14 +114,16 @@ def _receipt_name(attachment: Attachment) -> str:
     return attachment.original_name or os.path.basename(attachment.file_path or "") or "Receipt"
 
 
-def lines_payload(rows) -> list[dict]:
-    """Each line as the page reads it - the suppliers, accounts and receipts loaded in bulk."""
+def lines_payload(rows, mark_archived: bool = True) -> list[dict]:
+    """Each line as the page reads it - the suppliers, accounts and receipts loaded in bulk.
+    ``mark_archived``: say a supplier archived in Xero - not on a report in Xero and unchanged, which
+    needs no publish (TESTING, 2026-12-29: as a published Payment Request)."""
     rows = list(rows)
     # the supplier and account as the chart has them now - a merged one shows the one kept (the user's
     # rule, 2026-11-24); ``item`` is the account's name now, the saved text only for a line with none
     contacts = chart_view.contacts(r.contact_id for r in rows)
     # a supplier Xero archived (its copy reads ARCHIVED): said before publish (the user, 2026-12-29)
-    in_xero_archived = contacts_archived_in_xero(c.row.id for c in contacts.values())
+    in_xero_archived = contacts_archived_in_xero(c.row.id for c in contacts.values()) if mark_archived else set()
     accounts = chart_view.accounts(r.account_id for r in rows)
     links = list(
         ReportExpenseAttachment.objects.filter(report_expense_id__in=[r.id for r in rows]).order_by("sort_order")

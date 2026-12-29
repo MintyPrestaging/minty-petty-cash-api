@@ -36,7 +36,7 @@ from minty_shared import images
 
 from petty_cash.files import storage
 from petty_cash.files.receipt_keys import safe_stem
-from petty_cash.xero.client import send
+from petty_cash.xero.client import one_line, send
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -168,7 +168,8 @@ def _upload(run, name: str, data: bytes, content_type: str) -> tuple[str | None,
         logger.error("Publish: uploading %s to Xero failed: %s", name, exc)
         return None, None
     if response.status_code not in (200, 201):
-        logger.error("Publish: Xero refused file %s: %s %s", name, response.status_code, (response.text or "")[:300])
+        logger.error("Publish: Xero refused file %s: %s %s", name, response.status_code,
+                     one_line(response.text, 300))
         return None, response.status_code
     try:
         body = response.json() or {}

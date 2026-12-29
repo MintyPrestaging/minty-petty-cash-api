@@ -70,6 +70,12 @@ def parse_id(response_text: str | None, collection: str, id_field: str) -> str:
         return ""
 
 
+def one_line(text: str | None, limit: int) -> str:
+    """Xero's answer for a log line: its whitespace (Xero pretty-prints its JSON) made single spaces,
+    cut at ``limit`` - one line a record (2026-10-22; TESTING 2026-12-29: a refusal took about 20)."""
+    return " ".join((text or "").split())[:limit]
+
+
 def organisation(access_token: str, xero_org_id, entity_id) -> tuple[str, str] | None:
     """``(base currency, name)`` from Xero's ``GET Organisation``, the currency upper-cased; None when
     Xero can't be reached or doesn't say (logged)."""

@@ -22,7 +22,7 @@ from django.conf import settings
 from minty_db.models import Bill, XeroContactSync
 from minty_shared import names
 
-from petty_cash.xero.client import send
+from petty_cash.xero.client import one_line, send
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -82,7 +82,7 @@ def find_by_name(access_token: str, org, name: str, *, refuse_archived: bool = F
         raise XeroContactUnavailable from None
     if response.status_code != 200:
         logger.error("Xero answered %s looking for contact %r: %s", response.status_code, name,
-                     (response.text or "")[:300])
+                     one_line(response.text, 300))
         raise XeroContactUnavailable(response.status_code)
     try:
         contacts = (response.json() or {}).get("Contacts") or []
@@ -109,7 +109,7 @@ def make_supplier(access_token: str, org, name: str) -> dict:
         logger.error("Xero unreachable making contact %r: %s", name, exc)
         raise XeroContactUnavailable from None
     if response.status_code not in (200, 201):
-        logger.error("Xero refused contact %r: %s %s", name, response.status_code, (response.text or "")[:300])
+        logger.error("Xero refused contact %r: %s %s", name, response.status_code, one_line(response.text, 300))
         raise XeroContactUnavailable(response.status_code)
     try:
         contacts = (response.json() or {}).get("Contacts") or []

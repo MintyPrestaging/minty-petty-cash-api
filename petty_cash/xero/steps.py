@@ -256,13 +256,18 @@ def bank_transaction(run: Run, day, *, kind: str, purpose: str, contact_id, bank
                 logger.info("Publish: transaction %s is in Xero as Minty has it; %s left alone", existing_id, label)
                 return existing_id
         logger.error("Publish: Xero refused a bank transaction (%s): %s %s", label, response.status_code,
-                     (response.text or "")[:500])
+                     client.one_line(response.text, 500))
         why = translate_xero_error(response.status_code, response.text, subject=subject)
         if found and found.get("IsReconciled"):
             why = XERO_RECONCILED
         elif existing_id and "not of valid status" in (response.text or "").lower():
             why = XERO_NOT_CHANGEABLE
-        _module_error(run, label, why,
+        said = why
+        if why == "contact is archived in Xero" and given_contact and contact_name:
+            # the contact named, as the start's pop-up names it (TESTING 2026-12-29: "Expense
+            # 'Depreciation' ... contact is archived in Xero" didn't say which to restore)
+            said = ARCHIVED_IN_XERO.format(name=contact_name)
+        _module_error(run, label, said,
                       meta if why in _RECHECKED_REFUSALS or why in _CAUSES else {**meta, "cause": "refused"},
                       status=response.status_code)
         return False
@@ -398,7 +403,7 @@ def _delete_transfer(run: Run, transfer_id: str) -> tuple[bool, str | None]:
     if response.status_code == 200:
         return True, None
     logger.error("Publish: Xero refused deleting transfer %s: %s %s", transfer_id, response.status_code,
-                 (response.text or "")[:300])
+                 client.one_line(response.text, 300))
     return False, translate_xero_error(response.status_code, response.text, subject="account")
 
 
@@ -452,7 +457,7 @@ def bank_transfer(run: Run, report, day, *, from_account, to_account, amount, pu
         return False
     if response.status_code != 200:
         logger.error("Publish: Xero refused a transfer (%s): %s %s", label, response.status_code,
-                     (response.text or "")[:500])
+                     client.one_line(response.text, 500))
         _module_error(run, label, translate_xero_error(response.status_code, response.text, subject="account"), meta,
                       status=response.status_code)
         return False
@@ -603,10 +608,11 @@ def cash_sales(run: Run, report: Report, lines, existing) -> tuple[int, int]:
             return 0, 1
         if response.status_code != 200:
             logger.error("Publish: Xero refused the cash sales invoice: %s %s", response.status_code,
-                         (response.text or "")[:500])
-            _module_error(run, label,
-                          translate_xero_error(response.status_code, response.text, subject="account"), meta,
-                          status=response.status_code)
+                         client.one_line(response.text, 500))
+            why = translate_xero_error(response.status_code, response.text, subject="account")
+            if why == "contact is archived in Xero" and contact.name:
+                why = ARCHIVED_IN_XERO.format(name=contact.name)  # which contact (TESTING 2026-12-29)
+            _module_error(run, label, why, meta, status=response.status_code)
             return 0, 1
         made = client.parse_id(response.text, "Invoices", "InvoiceID") or True
         _record(run, report, "invoices", made, "INVOICE")
@@ -786,7 +792,7 @@ def _void_invoice(run: Run, xero_id) -> tuple[bool, str | None]:
         return False, "could not reach Xero, please try again"
     if response.status_code == 200:
         return True, None
-    logger.error("Publish: Xero refused voiding invoice %s: %s", xero_id, (response.text or "")[:300])
+    logger.error("Publish: Xero refused voiding invoice %s: %s", xero_id, client.one_line(response.text, 300))
     return False, translate_xero_error(response.status_code, response.text, subject="account")
 
 

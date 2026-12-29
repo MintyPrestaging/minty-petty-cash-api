@@ -51,7 +51,7 @@ def xero_token(entity_id) -> XeroToken:
         raise XeroTokenUnavailable(reconnect=True)
     if resp.status_code != 200:
         logger.error("Xero token service answered %s for company %s: %s", resp.status_code, entity_id,
-                     (resp.text or "")[:200])
+                     " ".join((resp.text or "").split())[:200])  # one log line
         raise XeroTokenUnavailable(reconnect=False)
     try:
         body = resp.json() or {}

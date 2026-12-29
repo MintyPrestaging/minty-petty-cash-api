@@ -46,6 +46,7 @@ from petty_cash.services import receipt_resend
 from petty_cash.tests.conftest import headers, make_entity, make_report, make_user, url
 from petty_cash.tests.test_close import D3
 from petty_cash.xero import publish_record, receipts, steps
+from petty_cash.xero.contacts import ARCHIVED_IN_XERO
 from petty_cash.xero.errors import XERO_DELETED, XERO_NOT_CHANGEABLE, XERO_RECONCILED
 
 pytestmark = pytest.mark.django_db
@@ -883,7 +884,9 @@ def test_a_refused_line_fails_the_publish_with_its_reason_and_the_rest_is_record
     assert (report.publishing_status, report.xero_integrated) == ("failed", False)
     items = json.loads(ReportHistory.objects.get(report_id=report.id, action="publish_failed").new_value)
     # the line's account as the chart names it now (the user's rule, 2026-11-24), not its saved item
-    assert items == [{"text": "Expense 'Account 429' HKD\u00a020.00 — contact is archived in Xero", "scope": "expense",
+    # the contact named, as the start's pop-up names it (TESTING 2026-12-29: the account alone didn't say which)
+    assert items == [{"text": f"Expense 'Account 429' HKD\u00a020.00 — {ARCHIVED_IN_XERO.format(name='ABC Supplies')}",
+                      "scope": "expense",
                       "expense_id": str(second.id), "deps": [], "failed_contact_id": "con-sup",
                       "module": "expenses", "sent_account_code": "429", "xero_status": 400}]
     assert set(publish_record.load_record(report.id)["objects"]["expenses"]) == {str(first.id)}
@@ -1245,6 +1248,37 @@ def test_xero_not_answering_a_transfer_read_keeps_the_record(mapped, xero):
     assert _created_transfers(xero) == []
 
 
+def test_xeros_refusal_is_one_log_line_and_the_run_counts_entries(mapped, xero, caplog):
+    """TESTING 2026-12-29: one refusal's ERROR carried Xero's pretty-printed JSON over about 20 lines
+    (one line a record, 2026-10-22); and the end's WARNING said "12 ok, 1 failed" beside "11/12 expense
+    line(s)" - it counts every entry, not lines."""
+    report = _report(mapped, expense_total=30)
+    _line(mapped, report, "Coffee", 10)
+    _line(mapped, report, "Tea", 20)
+    pretty = '{\n  "Elements": [\n    {\n      "ValidationErrors": [\n        {"Message": "The contact is archived"}\n      ]\n    }\n  ]\n}'
+    xero.answers[("POST", "BankTransactions")] = [_Response(400, {}, text=pretty)]
+
+    with caplog.at_level(logging.INFO):
+        _run(mapped, report)
+
+    refused = [r.getMessage() for r in caplog.records if "Xero refused a bank transaction" in r.getMessage()]
+    assert refused and all("\n" not in m for m in refused)
+    assert '"Elements": [ { "ValidationErrors"' in refused[0]
+    ended = [r.getMessage() for r in caplog.records if "partly published" in r.getMessage()]
+    assert ended and "1 entry in Xero, 1 failed" in ended[0]
+
+
+def test_the_cash_sales_invoice_refused_for_an_archived_contact_names_it(mapped, xero):
+    """TESTING 2026-12-29: a refusal for an archived contact names the contact, the cash sales one too."""
+    report = _report(mapped, cashsale_total=200)
+    xero.answers[("PUT", "Invoices")] = _Response(400, {"Message": "The contact is archived"})
+
+    report = _run(mapped, report)
+
+    texts = [i["text"] for i in _failure_items(report)]
+    assert len(texts) == 1 and texts[0].endswith(ARCHIVED_IN_XERO.format(name="Cash Sale")), texts
+
+
 def test_two_lines_on_the_same_account_failing_are_two_reasons(mapped, xero):
     report = _report(mapped, expense_total=30)
     _line(mapped, report, "Coffee", 10)
@@ -1254,8 +1288,8 @@ def test_two_lines_on_the_same_account_failing_are_two_reasons(mapped, xero):
     report = _run(mapped, report)
 
     assert sorted(i["text"] for i in _failure_items(report)) == [  # the lines go in id order
-        "Expense 'Account 429' HKD\u00a010.00 — contact is archived in Xero",
-        "Expense 'Account 429' HKD\u00a020.00 — contact is archived in Xero"]
+        f"Expense 'Account 429' HKD\u00a010.00 — {ARCHIVED_IN_XERO.format(name='ABC Supplies')}",
+        f"Expense 'Account 429' HKD\u00a020.00 — {ARCHIVED_IN_XERO.format(name='ABC Supplies')}"]
 
 
 def test_republish_all_sends_everything_not_only_what_failed(mapped, xero):

@@ -576,9 +576,11 @@ def _finish(report_id, user_id, result: dict) -> None:
             ReportHistory.objects.create(report_id=report.id, user_id=user_id,
                                          action=pub_err.PublishFailureReason.HISTORY_ACTION_LABEL,
                                          new_value=json.dumps(result.get("reason_items") or []))
-            logger.warning("Publish: report %s %s: %s ok, %s failed: %s", report.id,
-                           "partly published" if result.get("succeeded") else "not published",
-                           result.get("succeeded", 0), result.get("failed"), result.get("reasons"))
+            # entries, every step's - not lines (TESTING 2026-12-29: "12 ok" beside "11/12 expense line(s)")
+            done = result.get("succeeded", 0)
+            logger.warning("Publish: report %s %s: %s %s in Xero, %s failed: %s", report.id,
+                           "partly published" if done else "not published", done,
+                           "entry" if done == 1 else "entries", result.get("failed"), result.get("reasons"))
         report.save()
         # The record's row says how the run ended, as publishing_status does (TESTING, 2026-12-24:
         # it stayed "completed" after a failed run). A report with nothing in Xero has no row to mark.

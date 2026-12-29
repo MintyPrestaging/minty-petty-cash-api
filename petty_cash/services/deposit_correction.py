@@ -191,7 +191,7 @@ def _find_deposit_transfer(token, day: date, amount: Decimal) -> tuple[str | Non
         return None, "Xero could not be reached to find the original deposit"
     if response.status_code not in (200, 201):
         logger.warning("Deposit correction: GET /BankTransfers answered %s (where %r): %s",
-                       response.status_code, where, (response.text or "")[:500])
+                       response.status_code, where, client.one_line(response.text, 500))
         return None, "Xero refused the look-up of the original deposit"
     try:
         transfers = (response.json() or {}).get("BankTransfers") or []
@@ -243,7 +243,7 @@ def _post_transfer(token, day: date, from_account: str, to_account: str, amount:
         return False, None
     if response.status_code != 200:
         logger.error("Deposit correction: Xero refused %s: %s %s", reference, response.status_code,
-                     (response.text or "")[:500])
+                     client.one_line(response.text, 500))
         why = translate_xero_error(response.status_code, response.text, subject="account")
         if why != XERO_CURRENCY:
             return False, None

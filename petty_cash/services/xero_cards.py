@@ -141,13 +141,15 @@ def _account(row: AccountInfo) -> dict:
     return found
 
 
-def _contact(row: XeroContactSync) -> dict:
+def _contact(row: XeroContactSync, in_xero_archived=frozenset()) -> dict:
     # named by ``public_id`` - its Xero id, else its own (one contact list, owner's decisions doc C3,
     # 2026-11-19: a contact made in Minty is offered too, and goes to Xero at its first publish);
-    # archived by the sync (Xero archived it): a publish to it fails (2026-11-17)
+    # archived here, or in Xero (its copy reads ARCHIVED, ``in_xero_archived``): a publish to it fails
+    # (2026-11-17; the copy since 2026-12-29)
     from petty_cash.services.expenses import public_id
 
-    return {"ContactID": public_id(row), "Name": row.name, "archived": row.record_status == "archived"}
+    return {"ContactID": public_id(row), "Name": row.name,
+            "archived": row.record_status == "archived" or row.id in in_xero_archived}
 
 
 def choices(entity_id) -> dict:
@@ -155,21 +157,26 @@ def choices(entity_id) -> dict:
     choice, which is always among its list's options (Flask's ``build_xero_mapping_form_context``)."""
     accounts = [_account(a) for a in AccountInfo.objects.filter(entity_id=entity_id, status="ACTIVE")]
     lists = {name: [a for a in accounts if keep(a["Type"])] for name, keep in _LISTS.items()}
-    from petty_cash.services.expenses import without_copies
+    from petty_cash.services.expenses import (
+        contact_archived_in_xero,
+        contacts_archived_in_xero,
+        without_copies,
+    )
 
     row = EntityPettycashSettings.objects.filter(entity_id=entity_id).first()
-    # an archived contact is offered only as the saved choice (added below), marked; of several of one
-    # name, the Xero-linked one - a copy only while a setting names it (TESTING, 2026-12-25)
+    # an archived contact (here or in Xero) is offered only as the saved choice (added below), marked; of
+    # several of one name, the Xero-linked one - a copy only while a setting names it (TESTING, 2026-12-25)
     keep = {getattr(row, column) for _k, _l, kind, _li, column in FIELDS if kind == "contact" and row is not None}
     lists["contacts"] = [_contact(c) for c in without_copies(
         XeroContactSync.objects.filter(entity_id=entity_id, merged_into__isnull=True)
-        .exclude(record_status="archived").order_by(Lower("name")), keep)]
+        .exclude(record_status="archived").exclude(contact_archived_in_xero()).order_by(Lower("name")), keep)]
+    in_xero_archived = contacts_archived_in_xero(keep)
     saved = {}
     for key, _label, kind, listed, column in FIELDS:
         value = getattr(row, column, None) if row is not None else None
-        model, convert = (XeroContactSync, _contact) if kind == "contact" else (AccountInfo, _account)
+        model = XeroContactSync if kind == "contact" else AccountInfo
         found = model.objects.filter(id=value).first() if value else None
-        saved[key] = convert(found) if found else None
+        saved[key] = (_contact(found, in_xero_archived) if kind == "contact" else _account(found)) if found else None
         id_key = "ContactID" if kind == "contact" else "AccountID"
         if saved[key] and saved[key].get(id_key) and not any(o.get(id_key) == saved[key][id_key]
                                                              for o in lists[listed]):
@@ -370,7 +377,7 @@ def minty_read(entity_id) -> list[dict]:
         if chosen and not any(chosen in o.get("rows", {o["row"]}) for o in offered):
             # A saved account no longer active, or a saved contact archived (2026-11-17), stays shown,
             # marked, rather than reading as unchosen.
-            from petty_cash.services.expenses import public_id
+            from petty_cash.services.expenses import contacts_archived_in_xero, public_id
 
             if kind == "account":
                 saved = AccountInfo.objects.filter(id=chosen, entity_id=entity_id).first()
@@ -383,7 +390,8 @@ def minty_read(entity_id) -> list[dict]:
                 if saved is not None:
                     offered = [*offered, {"id": public_id(saved), "name": saved.name, "row": saved.id,
                                           "rows": {saved.id}}]
-                    archived = saved.record_status == "archived"
+                    # archived here, or in Xero (its copy reads ARCHIVED, the user 2026-12-29)
+                    archived = saved.record_status == "archived" or bool(contacts_archived_in_xero([saved.id]))
         fields.append({
             "key": key, "label": label, "kind": kind,
             "options": [{"id": o["id"], "name": o["name"], **({"code": o["code"]} if kind == "account" else {})}

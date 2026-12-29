@@ -157,10 +157,24 @@ def suppliers(entity_id, keep=()) -> list[XeroContactSync]:
     name, the one linked to Xero, never a copy kept only in Minty (Lazy Sunday, 2026-12-24: an
     organisation change left a copy of each supplier; TESTING 2026-12-25 saw both in the picker).
     ``keep``: rows listed whatever their name (a Petty Cash Settings contact set on a copy)."""
-    archived_in_xero = XeroContact.objects.filter(entity_id=entity_id, xero_guid=OuterRef("xero_contact_id"),
-                                                  xero_org_id=OuterRef("xero_org_id"), status="ARCHIVED")
     # archived in Xero (accounts-api's sync notes it on the copy): off the picker (TESTING, 2026-12-24)
-    return without_copies(company_suppliers(entity_id).exclude(Exists(archived_in_xero)), keep)
+    return without_copies(company_suppliers(entity_id).exclude(contact_archived_in_xero()), keep)
+
+
+def contact_archived_in_xero() -> Exists:
+    """A ``XeroContactSync`` filter: the contact's copy (its company and organisation) reads ARCHIVED.
+    Xero's list leaves archived contacts out, so accounts-api's sync marks it from Xero's by-id answer
+    and sets it back to ACTIVE once Xero lists it again; Minty's row stays active (the user, 2026-12-29)."""
+    return Exists(XeroContact.objects.filter(entity_id=OuterRef("entity_id"), xero_guid=OuterRef("xero_contact_id"),
+                                             xero_org_id=OuterRef("xero_org_id"), status="ARCHIVED"))
+
+
+def contacts_archived_in_xero(ids) -> set:
+    """Of the contacts ``ids``, those archived in Xero - one query for a whole screen."""
+    ids = {i for i in ids if i}
+    if not ids:
+        return set()
+    return set(XeroContactSync.objects.filter(id__in=ids).filter(contact_archived_in_xero()).values_list("id", flat=True))
 
 
 def without_copies(rows, keep=()) -> list[XeroContactSync]:

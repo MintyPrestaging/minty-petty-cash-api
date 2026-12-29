@@ -187,6 +187,42 @@ def test_a_line_shows_its_account_and_supplier_as_the_chart_has_them_now(client,
     assert (close[str(line.id)]["item"], close[str(line.id)]["contact_name"]) == ("Marketing", "ABC Supplies Ltd")
 
 
+def test_a_line_on_a_contact_archived_in_xero_is_marked_until_xero_lists_it_again(client, shop, lists, s3):
+    """Tonari's "Cash Memo" (the user, 2026-12-29): a line already on a contact Xero archived (its copy
+    reads ARCHIVED, accounts-api's sync) says so before publish, on the Expenses step and the submitted
+    report's page; Xero listing it again clears it. One query for the whole report, not one per line."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from minty_db.models import XeroContact
+
+    from petty_cash.routes.expenses import lines_payload
+
+    org = "11111111-2222-3333-4444-555555555555"
+    draft = _draft(shop)
+    line, _ = _line(shop, draft, s3)
+    taxi = XeroContactSync.objects.get(xero_contact_id="con-0002")
+    other = ReportExpense.objects.create(report_id=draft.id, contact_id=taxi.id, amount=Decimal("2"), description="")
+    XeroContactSync.objects.filter(entity_id=shop.entity.id).update(xero_org_id=org)
+    copy = XeroContact.objects.create(entity_id=shop.entity.id, xero_org_id=org, xero_guid="con-0001",
+                                      name="ABC Supplies", status="ARCHIVED")
+
+    rows = ReportExpense.objects.filter(report_id=draft.id)
+    payload = {p["id"]: p for p in lines_payload(rows)}
+    assert payload[str(line.id)]["supplier"] == {"id": "con-0001", "name": "ABC Supplies", "archived_in_xero": True}
+    assert payload[str(other.id)]["supplier"] == {"id": "con-0002", "name": "Taxi Co"}
+
+    with CaptureQueriesContext(connection) as two:
+        lines_payload(ReportExpense.objects.filter(report_id=draft.id))
+    for _ in range(3):
+        ReportExpense.objects.create(report_id=draft.id, contact_id=taxi.id, amount=Decimal("3"), description="")
+    with CaptureQueriesContext(connection) as five:
+        lines_payload(ReportExpense.objects.filter(report_id=draft.id))
+    assert len(five) == len(two)
+
+    XeroContact.objects.filter(id=copy.id).update(status="ACTIVE")  # Xero lists it again
+    assert "archived_in_xero" not in lines_payload(rows.filter(id=line.id))[0]["supplier"]
+
+
 @pytest.mark.parametrize(("switch", "enabled"), [(True, True), (False, False), (None, False)])
 def test_the_page_says_whether_the_receipt_reader_is_on(client, shop, lists, ai_policy, on_trial, switch,
                                                           enabled):

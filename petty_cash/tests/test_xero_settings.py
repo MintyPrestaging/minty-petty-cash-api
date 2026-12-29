@@ -345,6 +345,31 @@ def test_a_saved_contact_archived_in_xero_is_marked_and_no_other_archived_one_is
     assert "Old Customer" not in {o["name"] for o in contact["options"]}
 
 
+@pytest.mark.parametrize("live", [True, False], ids=["live", "without-xero"])
+def test_a_saved_contact_whose_xero_copy_reads_archived_is_marked_and_off_the_options(client, lists, xero, live):
+    """Tonari's "Cash Memo" (the user, 2026-12-29): accounts-api's sync no longer archives Minty's row;
+    it marks the copy (``xero_contact.status``) ARCHIVED. A saved contact so marked stays selected,
+    marked; one so marked and not chosen is not offered; Xero listing it again clears the mark."""
+    from minty_db.models import XeroContact
+
+    call(client, lists, "put", "/settings/xero/mapping", MAPPING)
+    XeroContactSync.objects.filter(xero_contact_id="con-1").update(xero_org_id=ORG)
+    XeroContactSync.objects.create(entity_id=lists.entity.id, xero_contact_id="con-2", name="Cash Memo",
+                                   xero_org_id=ORG)
+    for guid, name in (("con-1", "Cash Customer"), ("con-2", "Cash Memo")):
+        XeroContact.objects.create(entity_id=lists.entity.id, xero_org_id=ORG, xero_guid=guid, name=name,
+                                   status="ARCHIVED")
+    xero.listed = live
+
+    contact = _field(call(client, lists, "get", "/settings/xero").json(), "cashsale_contact")
+    assert contact["selected"] and contact["archived"] is True
+    assert "Cash Memo" not in {o["name"] for o in contact["options"]}
+
+    XeroContact.objects.filter(entity_id=lists.entity.id).update(status="ACTIVE")
+    contact = _field(call(client, lists, "get", "/settings/xero").json(), "cashsale_contact")
+    assert contact["archived"] is False and "Cash Memo" in {o["name"] for o in contact["options"]}
+
+
 def test_an_account_is_chosen_by_its_id_or_its_code(client, lists, xero):
     resp = call(client, lists, "put", "/settings/xero/mapping", {**MAPPING, "cashsale_account": "200"})
     assert resp.status_code == 200

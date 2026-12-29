@@ -296,6 +296,14 @@ until then they were asked of Flask's `POST /api/internal/xero/publish-reasons`.
 
 ## An archived contact; an account gone from Xero (C4 and A3, 2026-11-19; archived in Xero refuses, the user 2026-12-11)
 
+- **Said before publish (Tonari's "Cash Memo", the user 2026-12-29):** a contact whose copy reads
+  `ARCHIVED` (accounts-api's sync, from Xero's by-id answer; Minty's row stays active) is off every
+  picker (`expenses.suppliers`, `contact_archived_in_xero()`), and where it is still used it says so: a
+  line's `supplier` carries `archived_in_xero: true` (`lines_payload`: the Expenses step, the submitted
+  report's page and a saved line; one query per screen, `contacts_archived_in_xero`), and a saved Petty
+  Cash Settings contact reads `archived` (`xero_cards._contact` / `minty_read`) and is off that card's
+  options. Xero listing it again sets the copy back and every mark clears.
+
 - **Before a publish starts** (`services/publish.restore_archived`), every contact the day sends (each
   expense line's supplier, and daily closing's contacts of the steps with an amount) is checked:
   - **archived in Minty** (`record_status`, not merged): active again, and the publish goes on (the

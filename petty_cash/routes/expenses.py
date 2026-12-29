@@ -78,6 +78,7 @@ from petty_cash.services.expenses import (
     ExpenseRefused,
     add_expense,
     checked_receipt,
+    contacts_archived_in_xero,
     delete_expense,
     duplicates,
     find_account,
@@ -119,6 +120,8 @@ def lines_payload(rows) -> list[dict]:
     # the supplier and account as the chart has them now - a merged one shows the one kept (the user's
     # rule, 2026-11-24); ``item`` is the account's name now, the saved text only for a line with none
     contacts = chart_view.contacts(r.contact_id for r in rows)
+    # a supplier Xero archived (its copy reads ARCHIVED): said before publish (the user, 2026-12-29)
+    in_xero_archived = contacts_archived_in_xero(c.row.id for c in contacts.values())
     accounts = chart_view.accounts(r.account_id for r in rows)
     links = list(
         ReportExpenseAttachment.objects.filter(report_expense_id__in=[r.id for r in rows]).order_by("sort_order")
@@ -141,7 +144,12 @@ def lines_payload(rows) -> list[dict]:
                 "item": chart_view.item_name(row, accounts),
                 "amount": out(row.amount),
                 "description": row.description or "",
-                "supplier": {"id": public_id(supplier.row), "name": supplier.name} if supplier else None,
+                "supplier": (
+                    {"id": public_id(supplier.row), "name": supplier.name,
+                     **({"archived_in_xero": True} if supplier.row.id in in_xero_archived else {})}
+                    if supplier
+                    else None
+                ),
                 "account": (
                     {"id": public_id(account.row), "code": account.code, "name": account.name}
                     if account

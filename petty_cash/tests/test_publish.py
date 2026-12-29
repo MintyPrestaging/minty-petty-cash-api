@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -40,6 +42,7 @@ from minty_db.models import (
 
 from core.xero_tokens import XeroToken, XeroTokenUnavailable
 from petty_cash.services import publish as pub
+from petty_cash.services import receipt_resend
 from petty_cash.tests.conftest import headers, make_entity, make_report, make_user, url
 from petty_cash.tests.test_close import D3
 from petty_cash.xero import publish_record, receipts, steps
@@ -245,7 +248,10 @@ def threads(monkeypatch) -> list:
         def start(self):
             pass
 
-    monkeypatch.setattr(pub.threading, "Thread", Recorder)
+    # the publish's and Upload again's own threads only: the start's Xero checks run on real threads
+    # (2026-12-29)
+    for module in (pub, receipt_resend):
+        monkeypatch.setattr(module, "threading", SimpleNamespace(Thread=Recorder))
     return started
 
 
@@ -555,7 +561,9 @@ def test_a_connection_removed_on_xeros_side_is_marked_disconnected_and_asked_to_
         client, mapped, xero, threads):
     """2026-12-21: ten companies still read `connected` after Minty was removed under Xero's Connected
     Apps; Xero answered 403 and the publish said "try again" (503). The start asks Xero's connections
-    every time: the organisation gone, the company is disconnected and the person asked to reconnect."""
+    every time: the organisation gone, the company is disconnected and the person asked to reconnect.
+    The start's other Xero questions are asked at the same time (2026-12-29), so they may have gone
+    out - but nothing is written to Xero."""
     xero.answers[("GET", "connections")] = _Response(200, [{"tenantId": "another-org"}])
     xero.answers[("GET", "Organisation")] = _Response(403, {"Title": "Forbidden"})
     xero.answers[("GET", "Contacts")] = _Response(403, {"Title": "Forbidden"})
@@ -566,7 +574,7 @@ def test_a_connection_removed_on_xeros_side_is_marked_disconnected_and_asked_to_
     assert (resp.status_code, resp.json()) == (400, {"error": pub.RECONNECT, "reconnect": True})
     assert Entity.objects.get(id=mapped.entity.id).status == "disconnected"
     assert Report.objects.get(id=report.id).publishing_status != "publishing" and threads == []
-    assert [(m, p) for m, p, _ in xero.calls if p != "connections"] == []  # nothing asked of the organisation
+    assert [(m, p) for m, p, _ in xero.calls if m != "GET"] == []  # nothing written to Xero
 
 
 def test_a_connected_company_still_listed_by_xero_publishes(client, mapped, xero, threads):
@@ -609,19 +617,49 @@ def test_a_busy_xero_at_the_start_still_starts_and_the_worker_checks_the_contact
     assert Report.objects.get(id=report.id).publishing_status == "publishing"
 
 
-def test_the_start_stops_checking_contacts_after_two_seconds(client, mapped, xero, threads, monkeypatch):
-    """TESTING 2026-12-29: Publish answered only after 5.6-9.9 s - each linked contact's check waited
-    its turn at the shared Xero budget while the person waited on the button. The start asks Xero
-    for contacts for at most ``CONTACT_CHECK_SECONDS``; the rest are the worker's, which checks each
-    contact as it sends it."""
-    report, *_ = _full_day(mapped)
-    ticks = iter([0.0, 0.0, 1.0, 2.5, 9.0, 9.0, 9.0])
-    monkeypatch.setattr(pub, "_clock", lambda: next(ticks))
+def _slow(xero, monkeypatch, seconds, *prefixes):
+    """Xero answering the GETs under ``prefixes`` only after ``seconds`` (each call)."""
+    answer = xero.request
 
+    def request(method, url, body):
+        if method == "GET" and xero._path(url).startswith(prefixes):
+            time.sleep(seconds)
+        return answer(method, url, body)
+
+    monkeypatch.setattr(xero, "request", request)
+
+
+def test_the_starts_xero_checks_are_asked_at_once(client, mapped, xero, threads, monkeypatch):
+    """TESTING 2026-12-29: after the 2 s cap the 202 still took 2.9-4.6 s - the connection list, the
+    organisation's currency and each contact were asked of Xero one after another. They are asked at
+    once now (``START_CALLS_AT_ONCE``), and their answers are still read in the old order."""
+    report, *_ = _full_day(mapped)
+    _slow(xero, monkeypatch, 0.4, "connections", "Organisation", "Contacts/")
+    asked = 2 + len({c.contact_id for c in ReportExpense.objects.filter(report_id=report.id)}) + 2
+
+    started = time.monotonic()
     resp = _publish(client, mapped, report.id)
+    took = time.monotonic() - started
 
     assert resp.status_code == 202, resp.json()
-    assert len([c for c in xero.calls if c[0] == "GET" and c[1].startswith("Contacts/")]) == 2
+    assert took < 0.4 * asked * 0.6, took  # one after another it is 0.4 s a call
+
+
+def test_the_start_stops_waiting_for_contact_checks_after_the_cap(client, mapped, xero, threads, monkeypatch):
+    """TESTING 2026-12-29: Publish answered only after 5.6-9.9 s - each linked contact's check waited
+    its turn at the shared Xero budget while the person waited on the button. The start waits for
+    contact answers for at most ``CONTACT_CHECK_SECONDS``; the rest are the worker's, which checks each
+    contact as it sends it."""
+    report, *_ = _full_day(mapped)
+    monkeypatch.setattr(pub, "CONTACT_CHECK_SECONDS", 0.3)
+    _slow(xero, monkeypatch, 1.5, "Contacts/")
+
+    started = time.monotonic()
+    resp = _publish(client, mapped, report.id)
+    took = time.monotonic() - started
+
+    assert resp.status_code == 202, resp.json()
+    assert took < 1.2, took
     assert len(threads) == 1
 
 

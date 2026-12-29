@@ -24,6 +24,12 @@ FAILED = "Something went wrong on our side. Please try again."
 UNAUTHORIZED = "unauthorized"
 
 
+def log_line(message: str) -> str:
+    """A refusal's sentence for the one log line: its lines joined by " / " (TESTING 2026-12-29, as
+    Payment Request: a two-line refusal split its record in two). The answer keeps its lines."""
+    return " / ".join(part.strip() for part in str(message).splitlines() if part.strip())
+
+
 class Refused(Exception):
     """A rule refused the request: ``{"error": message, **extra}`` with ``status``."""
 
@@ -60,7 +66,7 @@ def register_exception_handlers(api):
     @api.exception_handler(Refused)
     def on_refused(request, exc: Refused):
         if exc.status >= 500:
-            logger.error("Refused %s on %s: %s", exc.status, request.path, exc.message)
+            logger.error("Refused %s on %s: %s", exc.status, request.path, log_line(exc.message))
         return api.create_response(request, exc.body(), status=exc.status)
 
     @api.exception_handler(SchemaValidationError)

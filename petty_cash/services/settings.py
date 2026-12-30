@@ -106,6 +106,17 @@ def by_name(name: str, entity_id) -> SaleInfo | None:
     )
 
 
+def switched_off(name: str, entity_id) -> SaleInfo | None:
+    """The company's own row of that name that a report used and that was taken off (``remove_method``
+    switches it off, never deletes it). One own row per name (``uq_sale_info_entity_name``), so adding
+    the name back revives it rather than making a second (a 500 until 2026-12-30)."""
+    key = (name or "").strip().lower()
+    if not key or not entity_id:
+        return None
+    return (SaleInfo.objects.annotate(lname=Lower("sale_name"))
+            .filter(entity_id=entity_id, enabled=False, lname=key).first())
+
+
 TITLES = {"electronic": "Electronic", "delivery": "Delivery"}
 
 
@@ -128,8 +139,12 @@ def taken_elsewhere(entity_id, kind: str, name: str, other_names=None) -> bool:
         other_names = [m["name"] for m in methods(entity_id)[other_type(kind)]]
     if any(n.strip().casefold() == key for n in other_names):
         return True
-    row = by_name(name, entity_id)
-    return row is not None and row.entity_id is None and str(row.type) == other_type(kind)
+    row = by_name(name, entity_id) or switched_off(name, entity_id)
+    if row is None or str(row.type) != other_type(kind):
+        return False
+    # Minty's of the other type, or the company's own that a report used (its reports keep it that
+    # type, and taken off it is revived as it was); an own one no report used may move lists
+    return row.entity_id is None or ReportSale.objects.filter(sale_id=row.id).exists()
 
 
 def value_name_for(name: str) -> str:
@@ -146,6 +161,11 @@ def add_method(entity_id, kind: str, *, sale_info_id=None, name: str) -> str:
     sale = SaleInfo.objects.filter(offered(entity_id), id=sale_info_id).first() if sale_info_id else None
     if sale is None:
         sale = by_name(name, entity_id)
+    if sale is None:
+        sale = switched_off(name, entity_id)
+        if sale is not None:
+            SaleInfo.objects.filter(id=sale.id).update(enabled=True)
+            logger.info("Sales method: the company's own %s (%s) added back", sale.sale_name, kind)
     if sale is None:
         clean = name.strip()
         sale = SaleInfo.objects.create(sale_name=clean, type=SaleType(kind), value_name=value_name_for(clean),
@@ -174,7 +194,7 @@ def rename_method(entity_id, method_id, name: str) -> None:
         return
     if str(sale.type) in TYPES and taken_elsewhere(entity_id, str(sale.type), name):
         raise SettingsRefused(used_elsewhere(name, str(sale.type)), 409)
-    clash = by_name(name, entity_id)
+    clash = by_name(name, entity_id) or switched_off(name, entity_id)
     if clash is not None and clash.id != sale.id:
         raise SettingsRefused("A method with that name already exists.", 409)
     sale.sale_name = name

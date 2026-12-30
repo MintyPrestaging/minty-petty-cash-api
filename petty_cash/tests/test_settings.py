@@ -296,6 +296,71 @@ def test_a_rename_into_the_other_lists_name_is_refused(client, shop, methods):
     assert SaleInfo.objects.get(id=methods["Alipay"]).sale_name == "Alipay"
 
 
+# --- the company's own method a report used: switched off, never deleted, so adding its name back
+# finds that row (one own row per name, ``uq_sale_info_entity_name``) ------------------------------
+
+
+def _used(shop, sale_id):
+    report = Report.objects.create(entity_id=shop.entity.id, transaction_date="2026-11-01")
+    ReportSale.objects.create(report_id=report.id, sale_id=sale_id, amount=12)
+
+
+def test_a_used_own_method_added_back_revives_its_row(client, shop, methods):
+    _used(shop, methods["Alipay"])
+    assert call(client, shop, "delete", f"/sales-methods/{methods['Alipay']}").status_code == 200
+
+    again = call(client, shop, "post", "/sales-methods", {"type": "electronic", "name": "alipay"})
+
+    assert again.status_code == 201, again.content
+    assert names(again.json(), "electronic") == ["Visa", "Alipay"]
+    row = SaleInfo.objects.get(id=methods["Alipay"])
+    assert row.enabled is True
+    assert SaleInfo.objects.filter(entity_id=shop.entity.id, sale_name__iexact="alipay").count() == 1
+
+
+def test_a_used_own_method_added_back_in_one_save_revives_its_row(client, shop, methods, cash):
+    _used(shop, methods["Alipay"])
+    assert _save(client, shop, {"electronic": _kept(methods, "Visa")}).status_code == 200
+
+    resp = _save(client, shop, {"electronic": [{"id": methods["Visa"]}, {"name": "Alipay"}]})
+
+    assert resp.status_code == 200, resp.content
+    assert names(resp.json(), "electronic") == ["Visa", "Alipay"]
+    assert SaleInfo.objects.get(id=methods["Alipay"]).enabled is True
+
+
+def test_a_used_own_method_of_the_other_type_is_refused(client, shop, methods):
+    _used(shop, methods["Alipay"])
+    call(client, shop, "delete", f"/sales-methods/{methods['Alipay']}")
+
+    resp = call(client, shop, "post", "/sales-methods", {"type": "delivery", "name": "Alipay"})
+
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "Alipay is already used in Electronic. Use a different name."}
+
+
+def test_a_used_own_method_may_not_move_lists_in_one_save(client, shop, methods, cash):
+    _used(shop, methods["Alipay"])
+    before = _snapshot(shop)
+
+    resp = _save(client, shop, {"electronic": _kept(methods, "Visa"),
+                                "delivery": [{"id": methods["Foodpanda"]}, {"name": "Alipay"}]})
+
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "Alipay is already used in Electronic. Use a different name."}
+    assert _snapshot(shop) == before
+
+
+def test_a_rename_onto_a_used_own_methods_name_is_refused(client, shop, methods):
+    kpay = seed_methods(shop.entity, electronic=("Kpay",), delivery=(), own=("Kpay",))["Kpay"]
+    _used(shop, kpay)
+    call(client, shop, "delete", f"/sales-methods/{kpay}")
+
+    resp = call(client, shop, "put", f"/sales-methods/{methods['Alipay']}", {"name": "kpay"})
+
+    assert resp.status_code == 409 and resp.json() == {"error": "A method with that name already exists."}
+
+
 def test_the_companys_own_method_is_deleted_completely(client, shop, methods):
     """owner, 2026-11-12: deleting one's own removes it from the list and from every Add choice; a
     report that used it keeps its amount (the row stays, switched off)."""

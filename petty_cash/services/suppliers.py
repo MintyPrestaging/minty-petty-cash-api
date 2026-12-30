@@ -27,7 +27,12 @@ from minty_shared import names
 from core.xero_tokens import XeroTokenUnavailable, xero_token
 from petty_cash.services.expenses import company_suppliers, org_scope
 from petty_cash.services.xero_settings import minty_on_its_own
-from petty_cash.xero.contacts import XeroContactUnavailable, found_or_made, take_xero_name
+from petty_cash.xero.contacts import (
+    XeroContactUnavailable,
+    find_by_name,
+    make_supplier,
+    take_xero_name,
+)
 
 logger = logging.getLogger("petty-cash-api")
 
@@ -38,6 +43,11 @@ NO_ID = "Xero didn't tell me which contact it created. Mind trying again?"
 NO_TOKEN_SERVICE = "I couldn't reach Xero just now. Mind trying again in a moment?"
 #: ``xero_contact_sync.name``
 MAX_NAME = 150
+
+#: What an add did, said in its answer (Jayden, 2026-12-23: the name matching stays; the page never
+#: says "added" when nothing was made): a new supplier; one the company has; Xero's contact of the
+#: name linked; a deleted one brought back. onboarding-api's ``find_or_make_contact`` names.
+MADE, FOUND, XERO, BACK = "made", "found", "xero", "back"
 
 
 class SupplierRefused(Exception):
@@ -107,24 +117,27 @@ def _brought_back(entity: Entity, name: str, offline: bool) -> XeroContactSync |
     return row
 
 
-def _found_or_made(entity: Entity, name: str) -> tuple[str, str]:
-    """``(ContactID, Xero's name)`` of Xero's contact of ``name`` (searched live, case, spaces and
-    punctuation ignored), else of one made there as a supplier (C5). Raises ``SupplierRefused``."""
+def _found_or_made(entity: Entity, name: str) -> tuple[str, str, bool]:
+    """``(ContactID, Xero's name, found)`` of Xero's contact of ``name`` (searched live, case, spaces
+    and punctuation ignored; ``found``), else of one made there as a supplier (C5). Raises
+    ``SupplierRefused``."""
     token = _access_token(entity.id)
+    cleaned = " ".join(name.split())
     try:
-        made = found_or_made(token, entity.xero_org_id, " ".join(name.split()))
+        found = find_by_name(token, entity.xero_org_id, cleaned)
+        made = found or make_supplier(token, entity.xero_org_id, cleaned)
     except XeroContactUnavailable as unavailable:
         if unavailable.status in (401, 403):
             raise SupplierRefused(NO_ENTRY) from None
         raise SupplierRefused(NO_ID if unavailable.no_id else NOT_ADDED) from None
-    return made["ContactID"], made.get("Name") or name
+    return made["ContactID"], made.get("Name") or name, found is not None
 
 
 def _put_in_xero(entity: Entity, row: XeroContactSync) -> XeroContactSync:
     """The company's own supplier, kept only in Minty, added again while live (C5): linked to Xero's
     contact of its name, else made there. If another of the company's rows already holds that Xero
     contact, that row is the supplier (never a second link to one contact)."""
-    xero_contact_id, xero_name = _found_or_made(entity, row.name)
+    xero_contact_id, xero_name, _found = _found_or_made(entity, row.name)
     holder = XeroContactSync.objects.filter(entity_id=entity.id, xero_contact_id=xero_contact_id).first()
     if holder is not None:
         return holder
@@ -135,9 +148,10 @@ def _put_in_xero(entity: Entity, row: XeroContactSync) -> XeroContactSync:
     return row
 
 
-def create_supplier(entity_id, name: str) -> XeroContactSync:
-    """The company's supplier of ``name``: the one it has, else - live on Xero - Xero's of that
-    name or a new one made there, else its own Minty row."""
+def create_supplier(entity_id, name: str) -> tuple[XeroContactSync, str]:
+    """The company's supplier of ``name`` and what the add did (``MADE`` / ``FOUND`` / ``XERO`` /
+    ``BACK``): the one it has, else - live on Xero - Xero's of that name or a new one made there,
+    else its own Minty row."""
     entity = Entity.objects.filter(id=entity_id).first()
     if entity is None:
         raise SupplierRefused(NOT_CONNECTED)
@@ -147,13 +161,13 @@ def create_supplier(entity_id, name: str) -> XeroContactSync:
     held = _held(entity_id, name)
     if held is not None:
         if held.xero_contact_id or offline:
-            return held
-        return _put_in_xero(entity, held)
+            return held, FOUND
+        return _put_in_xero(entity, held), FOUND
     back = _brought_back(entity, name, offline)
     if back is not None:
-        return back
+        return back, BACK
     if offline:
-        return _kept_in_minty(entity, name)
+        return _kept_in_minty(entity, name), MADE
     copy = next((c for c in XeroContact.objects.filter(entity_id=entity_id, xero_org_id=str(entity.xero_org_id),
                                                        status="ACTIVE")
                  if names.same_name(c.name, name)
@@ -166,11 +180,11 @@ def create_supplier(entity_id, name: str) -> XeroContactSync:
                                              name=(copy.name or " ".join(name.split()))[:MAX_NAME],
                                              xero_contact_link_id=copy.id)
         logger.info("Supplier %s linked to Xero's contact of its name for company %s", row.id, entity_id)
-        return row
+        return row, XERO
     # Added while connected, it is made in both (owner's decisions doc C5, 2026-11-19): Xero's contact
     # of the name (searched live, case, spaces and punctuation ignored) is linked, else it is made there as a
     # supplier - never a twin in Xero.
-    xero_contact_id, xero_name = _found_or_made(entity, name)
+    xero_contact_id, xero_name, found = _found_or_made(entity, name)
     created_name = (xero_name or " ".join(name.split()))[:MAX_NAME]  # Xero's name (the user, 2026-11-27)
 
     with transaction.atomic():
@@ -188,4 +202,4 @@ def create_supplier(entity_id, name: str) -> XeroContactSync:
             row.name = created_name
             row.save(update_fields=["name"])
     logger.info("Supplier %s added for company %s", xero_contact_id, entity_id)
-    return row
+    return row, XERO if found else MADE

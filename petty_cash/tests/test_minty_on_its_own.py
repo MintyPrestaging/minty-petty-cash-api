@@ -84,7 +84,7 @@ def test_a_supplier_is_kept_in_minty_with_no_xero_call(client, minty, monkeypatc
                        content_type="application/json", headers=headers(minty.owner.id))
     assert resp.status_code == 201
     row = XeroContactSync.objects.get(entity_id=minty.entity.id)
-    assert resp.json() == {"id": str(row.id), "name": "Corner Bakery"}
+    assert resp.json() == {"id": str(row.id), "name": "Corner Bakery", "how": "made"}
     assert (row.xero_contact_id, row.xero_org_id, row.source) == (None, None, "user")
 
     again = client.post(url(minty.entity.id, "/suppliers"), {"name": "corner bakery"},

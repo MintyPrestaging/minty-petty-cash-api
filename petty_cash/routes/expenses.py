@@ -295,7 +295,7 @@ def _reader_supplier(entity_id, name: str) -> XeroContactSync:
     """The read name as the company's supplier, once every other check has passed: the one it has,
     else added as ``POST /suppliers`` adds one (C5) - with no permission check, by the user's rule."""
     try:
-        return create_supplier(entity_id, name)
+        return create_supplier(entity_id, name)[0]
     except SupplierRefused as refused:
         raise Refused(refused.message, refused.status) from None
 
@@ -507,7 +507,8 @@ def add_supplier(request):
     if len(name) > MAX_SUPPLIER_NAME:
         raise Refused(f"Keep the supplier's name to {MAX_SUPPLIER_NAME} characters or fewer.", 422)
     try:
-        row = create_supplier(entity_id, name)
+        row, how = create_supplier(entity_id, name)
     except SupplierRefused as refused:
         raise Refused(refused.message, refused.status) from None
-    return JsonResponse({"id": public_id(row), "name": row.name}, status=201)
+    # ``how`` lets the page say what happened: never "added" when the name was the company's already
+    return JsonResponse({"id": public_id(row), "name": row.name, "how": how}, status=201)

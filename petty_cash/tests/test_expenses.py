@@ -709,7 +709,7 @@ def test_a_contact_created_on_the_expenses_step_is_saved_and_carried_by_the_new_
     made = client.post(url(shop.entity.id, "/suppliers"), {"name": "Corner Bakery"},
                        content_type="application/json", headers=headers(shop.owner.id))
     assert made.status_code == 201, made.content
-    assert made.json() == {"id": "con-new", "name": "Corner Bakery"}
+    assert made.json() == {"id": "con-new", "name": "Corner Bakery", "how": "made"}
     saved = XeroContactSync.objects.get(entity_id=shop.entity.id, xero_contact_id="con-new")
     assert (saved.name, saved.xero_org_id) == ("Corner Bakery", ORG)
 

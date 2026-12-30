@@ -85,7 +85,7 @@ def test_a_new_supplier_is_created_in_xero_and_kept_as_a_synced_contact(client, 
     searched for the name first, then it is made there as a supplier."""
     resp = _post(client, connected, {"name": " Corner Bakery "})
 
-    assert resp.status_code == 201 and resp.json() == {"id": "con-new", "name": "Corner Bakery"}
+    assert resp.status_code == 201 and resp.json() == {"id": "con-new", "name": "Corner Bakery", "how": "made"}
     assert [s["params"]["searchTerm"] for s in http.searched] == ["Corner"]  # its longest word (the first of equals)
     token_call, xero_call = http.sent
     assert xero_call["url"] == CONTACTS_URL
@@ -529,7 +529,7 @@ def test_a_sync_storing_the_same_contact_first_is_not_an_error(client, connected
     resp = _post(client, connected, {"name": "Corner Bakery"})
 
     assert resp.status_code == 201, resp.content
-    assert resp.json() == {"id": "con-new", "name": "Corner Bakery"}
+    assert resp.json() == {"id": "con-new", "name": "Corner Bakery", "how": "made"}
     monkeypatch.undo()
     assert _synced(connected) == {"con-new": "Corner Bakery"}
 
@@ -577,3 +577,70 @@ def test_offline_a_deleted_supplier_comes_back_too_with_no_xero_call(client, sho
     assert again.status_code == 201 and again.json()["id"] == "con-sam"
     assert XeroContactSync.objects.get(id=sam.id).record_status == "active"
     assert http.sent == []
+
+
+# ---- the answer says what the add did (Jayden, 2026-12-23: matching stays, the popup changes) -----
+# ``how``: ``made`` a new supplier, ``found`` one the company has, ``xero`` Xero's contact linked,
+# ``back`` a deleted one brought back - so the page never says "added" when nothing was made.
+
+
+def test_a_name_with_a_symbol_the_company_has_is_found_not_added(client, connected, http):
+    """"_Forten Limited" is "Forten Limited" (names.name_key): that supplier, answered as found."""
+    XeroContactSync.objects.create(entity_id=connected.entity.id, name="Forten Limited",
+                                   xero_contact_id="con-fl", xero_org_id=ORG)
+
+    resp = _post(client, connected, {"name": "_Forten Limited"})
+
+    assert resp.status_code == 201
+    assert resp.json() == {"id": "con-fl", "name": "Forten Limited", "how": "found"}
+    assert XeroContactSync.objects.filter(entity_id=connected.entity.id).count() == 1
+
+
+def test_7_eleven_typed_another_way_is_found_not_added(client, shop, http):
+    own = XeroContactSync.objects.create(entity_id=shop.entity.id, name="7 Eleven", source="user")
+
+    resp = _post(client, shop, {"name": "7-Eleven"})
+
+    assert resp.json() == {"id": str(own.id), "name": "7 Eleven", "how": "found"}
+    assert XeroContactSync.objects.filter(entity_id=shop.entity.id).count() == 1
+
+
+def test_a_minty_supplier_put_in_xero_is_found_not_added(client, connected, http):
+    XeroContactSync.objects.create(entity_id=connected.entity.id, name="Corner Bakery", source="user")
+
+    assert _post(client, connected, {"name": "corner bakery"}).json()["how"] == "found"
+
+
+def test_a_new_name_is_made_in_xero(client, connected, http):
+    assert _post(client, connected, {"name": "Corner Bakery"}).json()["how"] == "made"
+
+
+def test_a_new_name_is_made_in_minty_without_xero(client, shop, http):
+    assert _post(client, shop, {"name": "Sam's Fish"}).json()["how"] == "made"
+
+
+def test_a_name_kept_in_xero_s_stored_copy_is_linked_under_xero_s_name(client, connected, http):
+    from minty_db.models import XeroContact
+
+    XeroContact.objects.create(entity_id=connected.entity.id, xero_org_id=ORG, xero_guid="con-kept",
+                               name="Forten Limited", status="ACTIVE")
+
+    resp = _post(client, connected, {"name": "_forten limited"})
+
+    assert resp.json() == {"id": "con-kept", "name": "Forten Limited", "how": "xero"}
+
+
+def test_a_name_xero_has_found_by_the_search_is_linked_under_xero_s_name(client, connected, http):
+    http.found = [{"ContactID": "con-7", "Name": "7-ELEVEN", "ContactStatus": "ACTIVE"}]
+
+    resp = _post(client, connected, {"name": "7 Eleven"})
+
+    assert resp.json() == {"id": "con-7", "name": "7-ELEVEN", "how": "xero"}
+    assert [s["url"] for s in http.sent] == [TOKEN_URL]  # nothing made in Xero
+
+
+def test_a_deleted_supplier_added_again_is_back(client, connected, http):
+    _archived(connected, "Corner Bakery", "con-old")
+
+    assert _post(client, connected, {"name": "corner bakery"}).json() == {
+        "id": "con-old", "name": "Corner Bakery", "how": "back"}

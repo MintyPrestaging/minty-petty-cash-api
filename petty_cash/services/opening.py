@@ -38,7 +38,14 @@ from decimal import Decimal
 
 from django.db import IntegrityError, transaction
 from minty_db.enums import ReportStatus
-from minty_db.models import EntityPettycashSettings, PettycashSettingsHistory, Report
+from minty_db.models import (
+    EntityPettycashSettings,
+    PettycashSettingsHistory,
+    Report,
+    XeroBankTransaction,
+    XeroBankTransfer,
+    XeroReportSync,
+)
 
 from petty_cash.days import today
 from petty_cash.money import cents
@@ -182,8 +189,16 @@ def opening_locked(entity_id) -> bool:
 
 def opening_carried(entity_id) -> bool:
     """A report beyond a draft exists - submitted, published, anything not a draft (the user,
-    2026-12-12): the opening balance has been carried forward, so Settings may not change it."""
-    return Report.objects.filter(entity_id=entity_id).exclude(status=ReportStatus.DRAFT).exists()
+    2026-12-12): the opening balance has been carried forward, so Settings may not change it. A draft
+    that was in Xero (a published report reopened: its publish record or a Xero entry is kept) counts
+    too - removing it would leave its entries in Xero (the user, 2026-12-30: refuse the change)."""
+    reports = Report.objects.filter(entity_id=entity_id)
+    if reports.exclude(status=ReportStatus.DRAFT).exists():
+        return True
+    drafts = reports.values("id")
+    return (XeroReportSync.objects.filter(report_id__in=drafts).exists()
+            or XeroBankTransfer.objects.filter(sync_report_id__in=drafts).exists()
+            or XeroBankTransaction.objects.filter(sync_report_id__in=drafts).exists())
 
 
 def draft_days(entity_id) -> list:

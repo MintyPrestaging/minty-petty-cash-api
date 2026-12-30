@@ -120,3 +120,27 @@ def test_republish_all_makes_an_invoice_gone_in_xero_again(mapped, xero):
     (made,) = [b["Invoices"][0] for b in xero.sent("PUT", "Invoices")]
     assert made["LineItems"][0]["LineAmount"] == 260.0 and "InvoiceID" not in made
     assert publish_record.load_record(report.id)["objects"]["invoices"]["id"] != invoice_id
+
+
+@pytest.mark.parametrize(("paid", "said"), [(True, XERO_HAS_PAYMENT), (False, XERO_NOT_CHANGEABLE)])
+def test_a_refusal_for_the_invoice_in_xero_stays_open_until_a_publish_clears_it(mapped, xero, paid, said,
+                                                                               monkeypatch):
+    """TESTING 2026-12-30: History ticked "has a payment" Fixed and the next Republish showed only the
+    general failure, no pop-up. Minty's copies can't see a payment or a lock in Xero: only a publish
+    clears them, as a deleted or reconciled entry."""
+    from core.xero_tokens import XeroToken
+    from petty_cash.services import publish_reasons as pr
+    from petty_cash.services.publish_reasons import publish_reasons
+
+    # the re-check can ask Xero (as on dev-*): a failed check would read unresolved for the wrong reason
+    monkeypatch.setattr(pr, "xero_token", lambda entity_id: XeroToken(access_token="tok", xero_org_id="org-1"))
+    report, invoice_id, sent = _published(mapped, xero)
+    _xero_holds(xero, invoice_id, sent, **({"Status": "PAID", "AmountPaid": 200.0} if paid else {}))
+    Report.objects.filter(id=report.id).update(cashsale_total=260)
+
+    report = _run(mapped, report)
+
+    (item,) = [r for r in publish_reasons(mapped.entity.id, [report.id])[str(report.id)]
+               if r["text"].startswith("Cash sales")]
+    assert item["text"].endswith(said)
+    assert item["resolved"] is False

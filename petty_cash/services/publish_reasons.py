@@ -226,7 +226,7 @@ def _infer_deps(text: str | None) -> list[list[str]]:
 
 
 #: Causes no copy in Minty can clear (``steps._module_error``).
-OPEN_UNTIL_PUBLISHED = {"receipt", "deleted", "reconciled"}
+OPEN_UNTIL_PUBLISHED = {"receipt", "deleted", "reconciled", "paid", "not_changeable"}
 
 
 def _resolve_item(entity_id, report_id, item: dict, cache: dict) -> tuple[bool, bool]:

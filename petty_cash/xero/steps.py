@@ -68,9 +68,12 @@ SYSTEM_ACCOUNT_CODES = {"497", "498", "499"}
 #: supplier's status, a busy Xero, a sign-in): any other refusal is marked ``refused`` and stays open
 #: while the line keeps the account sent (2026-12-24: 498 refused, read ACTIVE in the copy).
 _RECHECKED_REFUSALS = {"contact is archived in Xero", "contact no longer exists in Xero", XERO_BUSY,
-                       XERO_AUTH_EXPIRED, XERO_HAS_PAYMENT, "no permission to post this in Xero"}
-#: Reasons only a publish can clear (2026-12-24): the entry's state in Xero, not Minty's copies.
-_CAUSES = {XERO_RECONCILED: "reconciled", XERO_DELETED: "deleted"}
+                       XERO_AUTH_EXPIRED, "no permission to post this in Xero"}
+#: Reasons only a publish can clear (2026-12-24): the entry's state in Xero, not Minty's copies. A
+#: payment or a lock in Xero too (TESTING 2026-12-30: "has a payment" read Fixed in History and the
+#: next Republish lost its pop-up) - ``publish_reasons.OPEN_UNTIL_PUBLISHED``.
+_CAUSES = {XERO_RECONCILED: "reconciled", XERO_DELETED: "deleted", XERO_HAS_PAYMENT: "paid",
+           XERO_NOT_CHANGEABLE: "not_changeable"}
 #: Xero's answer for an entry it no longer has.
 GONE = {"DELETED", "VOIDED"}
 #: Expenses go in batches of five with a short pause between, as Flask sends them.

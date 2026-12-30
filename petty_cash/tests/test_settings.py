@@ -255,9 +255,44 @@ def test_mintys_method_is_never_renamed_and_a_taken_name_is_refused(client, shop
         "error": "Visa comes with Minty, so it can't be renamed. Take it off your list and add your own method instead."
     }
 
-    for taken_name in ("foodpanda", "VISA"):
-        taken = call(client, shop, "put", f"/sales-methods/{methods['Alipay']}", {"name": taken_name})
-        assert taken.status_code == 409 and taken.json() == {"error": "A method with that name already exists."}
+    taken = call(client, shop, "put", f"/sales-methods/{methods['Alipay']}", {"name": "VISA"})
+    assert taken.status_code == 409 and taken.json() == {"error": "A method with that name already exists."}
+    assert SaleInfo.objects.get(id=methods["Alipay"]).sale_name == "Alipay"
+
+
+# --- a name is on one list only (the user, 2026-12-30): production's "Not Used" in both lists left
+# the Delivery list empty, as the delivery add linked the electronic row of that name ---------------
+
+
+@pytest.mark.parametrize("body, message", [
+    ({"type": "delivery", "name": "visa"}, "visa is already used in Electronic. Use a different name."),
+    ({"type": "delivery", "name": "ALIPAY"}, "ALIPAY is already used in Electronic. Use a different name."),
+    ({"type": "electronic", "name": "Foodpanda"}, "Foodpanda is already used in Delivery. Use a different name."),
+])
+def test_a_name_on_the_other_list_is_refused(client, shop, methods, body, message):
+    before = _snapshot(shop)
+
+    resp = call(client, shop, "post", "/sales-methods", body)
+
+    assert resp.status_code == 409 and resp.json() == {"error": message}
+    assert _snapshot(shop) == before
+
+
+def test_mintys_method_of_the_other_type_is_refused_by_name(client, shop, methods):
+    SaleInfo.objects.create(sale_name="Octopus", type=SaleType.ELECTRONIC, value_name="octopus_sales")
+
+    resp = call(client, shop, "post", "/sales-methods", {"type": "delivery", "name": "octopus"})
+
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "octopus is already used in Electronic. Use a different name."}
+    assert not EntitySaleSetting.objects.filter(entity_id=shop.entity.id, sale__sale_name="Octopus").exists()
+
+
+def test_a_rename_into_the_other_lists_name_is_refused(client, shop, methods):
+    resp = call(client, shop, "put", f"/sales-methods/{methods['Alipay']}", {"name": "foodpanda"})
+
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "foodpanda is already used in Delivery. Use a different name."}
     assert SaleInfo.objects.get(id=methods["Alipay"]).sale_name == "Alipay"
 
 
@@ -447,7 +482,13 @@ def test_saving_nothing_changed_is_fine(client, shop, methods, cash):
                   "delivery": [{"id": ids["Foodpanda"], "name": "Panda"}]}, None, 403,
      "Foodpanda comes with Minty, so it can't be renamed. Take it off your list and add your own method instead."),
     (lambda ids: {"electronic": [{"id": ids["Visa"]}, {"id": ids["Alipay"], "name": "foodpanda"}]}, None, 409,
-     "A method with that name already exists."),
+     "foodpanda is already used in Delivery. Use a different name."),
+    # the same name in both lists in one save (production's "Not Used", 2026-12-30)
+    (lambda ids: {"electronic": [{"id": ids["Visa"]}, {"name": "Not Used"}],
+                  "delivery": [{"id": ids["Foodpanda"]}, {"name": "not used"}]}, None, 409,
+     "Not Used is already used in Delivery. Use a different name."),
+    (lambda ids: {"delivery": [{"id": ids["Foodpanda"]}, {"name": "visa"}]}, None, 409,
+     "visa is already used in Electronic. Use a different name."),
     (lambda ids: {"electronic": [{"id": "6d0b6d55-0000-4000-8000-000000000000"}]}, None, 404,
      "That sales method isn't on this entity's list."),
     (lambda ids: {"electronic": [{"id": ids["Foodpanda"]}]}, None, 404,
@@ -478,6 +519,16 @@ def test_a_refused_save_writes_nothing(client, shop, methods, cash, methods_body
 
     assert resp.status_code == status and resp.json() == {"error": message}
     assert _snapshot(shop) == before
+
+
+def test_a_name_may_move_to_the_other_list_in_one_save(client, shop, methods, cash):
+    resp = _save(client, shop, {"electronic": _kept(methods, "Visa"),
+                                "delivery": [{"id": methods["Foodpanda"]}, {"name": "Alipay"}]})
+
+    assert resp.status_code == 200, resp.json()
+    assert names(resp.json(), "electronic") == ["Visa"] and names(resp.json(), "delivery") == ["Foodpanda", "Alipay"]
+    moved = SaleInfo.objects.get(sale_name="Alipay", entity_id=shop.entity.id, enabled=True)
+    assert str(moved.type) == "delivery"
 
 
 # --- a ticked Electronic / Delivery account needs at least one method (the user, 2026-12-11) ---------

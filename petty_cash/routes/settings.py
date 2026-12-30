@@ -65,6 +65,8 @@ from petty_cash.services.settings import (
     reorder_methods,
     require_methods,
     save_sales,
+    taken_elsewhere,
+    used_elsewhere,
 )
 
 router = Router()
@@ -337,6 +339,8 @@ def add_sales_method(request):
         name = _name(data.get("name"), ADD_NAME_MAX, "add")
     if any(m["name"].casefold() == name.casefold() for m in methods(entity_id)[kind]):
         raise Refused(f"{name} is already on the list.", 409)
+    if taken_elsewhere(entity_id, kind, name):
+        raise Refused(used_elsewhere(name, kind), 409)
     add_method(entity_id, kind, sale_info_id=sale_info_id, name=name)
     return _answer(request, f"{name} added.", 201)
 

@@ -106,6 +106,32 @@ def by_name(name: str, entity_id) -> SaleInfo | None:
     )
 
 
+TITLES = {"electronic": "Electronic", "delivery": "Delivery"}
+
+
+def other_type(kind: str) -> str:
+    return "delivery" if kind == "electronic" else "electronic"
+
+
+def used_elsewhere(name: str, kind: str) -> str:
+    """The refusal for a ``kind`` name that belongs to the other list (the user, 2026-12-30)."""
+    return f"{name} is already used in {TITLES[other_type(kind)]}. Use a different name."
+
+
+def taken_elsewhere(entity_id, kind: str, name: str, other_names=None) -> bool:
+    """True when ``name`` belongs to the other type: on the other list (``other_names``, the names it
+    will hold; today's when not given), or Minty's method of the other type. A method is looked up by
+    name alone (``by_name``), so either would link the other type's row and leave this list without
+    it - production's "Not Used" in both lists, 2026-12-30."""
+    key = name.strip().casefold()
+    if other_names is None:
+        other_names = [m["name"] for m in methods(entity_id)[other_type(kind)]]
+    if any(n.strip().casefold() == key for n in other_names):
+        return True
+    row = by_name(name, entity_id)
+    return row is not None and row.entity_id is None and str(row.type) == other_type(kind)
+
+
 def value_name_for(name: str) -> str:
     """The form-field name a NEW method gets (``"Tap & Go"`` -> ``tap_&_go_sales``) - Flask's."""
     return (name or "").strip().lower().replace(" ", "_") + "_sales"
@@ -146,6 +172,8 @@ def rename_method(entity_id, method_id, name: str) -> None:
             "Take it off your list and add your own method instead.", 403)
     if name == sale.sale_name:
         return
+    if str(sale.type) in TYPES and taken_elsewhere(entity_id, str(sale.type), name):
+        raise SettingsRefused(used_elsewhere(name, str(sale.type)), 409)
     clash = by_name(name, entity_id)
     if clash is not None and clash.id != sale.id:
         raise SettingsRefused("A method with that name already exists.", 409)
@@ -223,7 +251,7 @@ def save_sales(entity_id, parts: tuple[bool, bool, bool], wanted: dict, *, allow
                 raise SettingsRefused(f"{name} is already on the list." if added
                                       else "A method with that name already exists.", 409)
             seen[name.casefold()] = item
-            resolved.append(item)
+            resolved.append({**item, "name": name})
         # where the per-change endpoints would put them: the kept in today's order, then the adds
         expected = [method_id for method_id in listed if method_id in kept] + [None] * (len(items) - len(kept))
         moved = [item.get("id") for item in items] != expected
@@ -232,6 +260,17 @@ def save_sales(entity_id, parts: tuple[bool, bool, bool], wanted: dict, *, allow
             if needed:
                 allow(right)
         steps.append((kind, removals, renames, resolved))
+    # a name is on one list only (2026-12-30): each name checked against what the other list will
+    # hold after this save, and a typed one against Minty's methods of the other type
+    final = {kind: [item["name"] for item in items] for kind, _r, _n, items in steps}
+    for kind in TYPES:
+        final.setdefault(kind, [m["name"] for m in current[kind]])
+    for kind, _removals, renames, items in steps:
+        renamed = {method_id for method_id, _name in renames}
+        for item in items:
+            changed = not item.get("id") or item["id"] in renamed
+            if changed and taken_elsewhere(entity_id, kind, item["name"], final[other_type(kind)]):
+                raise SettingsRefused(used_elsewhere(item["name"], kind), 409)
     require_methods(parts, {kind: len(wanted[kind]) if kind in wanted else len(current[kind]) for kind in TYPES})
 
     for _kind, removals, _renames, _items in steps:

@@ -582,6 +582,37 @@
         ]
       }
     },
+    "/api/petty-cash/v1/companies/{entity_id}/reports/{report_id}/cancel-edit": {
+      "post": {
+        "description": "Cancel edit on a reopened published report: back to Published when nothing changed (owner,\n2026-12-29); 409 when something did, or when it wasn't published before the reopen.",
+        "operationId": "petty_cash_routes_report_cancel_reopen",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "title": "Report Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "PettyCashBearerAuth": []
+          }
+        ],
+        "summary": "Cancel Reopen",
+        "tags": [
+          "Report"
+        ]
+      }
+    },
     "/api/petty-cash/v1/companies/{entity_id}/reports/{report_id}/difference-reason": {
       "put": {
         "operationId": "petty_cash_routes_report_edit_reason",

@@ -60,6 +60,7 @@ from petty_cash.services.publish_reasons import publish_reasons
 from petty_cash.services.receipt_resend import missing_payload, start_upload_again
 from petty_cash.services.report_actions import (
     ReportActionRefused,
+    cancel_edit,
     delete_report,
     may_delete,
     newer_exists,
@@ -223,6 +224,19 @@ def reopen(request, report_id: str):
         raise Refused(refused.message, refused.status, **refused.extra) from None
     return {"report_id": str(report.id), "transaction_date": report.transaction_date.isoformat(),
             "status": "draft", "next": "opening"}
+
+
+@router.post("/reports/{report_id}/cancel-edit")
+def cancel_reopen(request, report_id: str):
+    """Cancel edit on a reopened published report: back to Published when nothing changed (owner,
+    2026-12-29); 409 when something did, or when it wasn't published before the reopen."""
+    report = _report(request, report_id)
+    try:
+        kept = cancel_edit(report, request.auth_user)
+    except ReportActionRefused as refused:
+        raise Refused(refused.message, refused.status, **refused.extra) from None
+    return {"report_id": str(kept.id), "transaction_date": kept.transaction_date.isoformat(),
+            "status": str(kept.status), "next": "summary"}
 
 
 @router.delete("/reports/{report_id}")

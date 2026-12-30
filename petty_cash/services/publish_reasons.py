@@ -76,6 +76,9 @@ SUBMITTED = "submitted"
 #: A receipt Xero didn't take while the report published (2026-12-29): ``new_value`` = its name.
 RECEIPT_NOT_SENT = "receipt_not_sent"
 REOPENED = "reopened"
+#: The details of a reopened published report put back unchanged (``new_value`` "published").
+KEPT_PUBLISHED = "No changes since it was published, so it stays Published."
+EDIT_CANCELLED = "Edit cancelled with no changes, so it stays Published."
 EDITED = "edited"
 #: The ``updated`` rows that edit a submitted report: Edit Details (and ``expense_<id>``, an expense
 #: line's details) and the deposit corrected from the next day. The wizard's own saves (``expense``,
@@ -365,6 +368,9 @@ def publish_history(entity_id, report: Report, viewer) -> list[dict]:
             details = [{"text": change_text(row.field_changed, row.old_value, row.new_value), "resolved": None}]
         elif action == RECEIPT_NOT_SENT:
             details = [{"text": f"Receipt '{row.new_value or ''}' didn't upload", "resolved": None}]
+        elif row.new_value == "published" and action in (SUBMITTED, REOPENED):
+            # a reopened published report put back unchanged (owner, 2026-12-29; reopen_snapshot)
+            details = [{"text": KEPT_PUBLISHED if action == SUBMITTED else EDIT_CANCELLED, "resolved": None}]
         submitted = submitted or action == SUBMITTED
         history.append({
             "at": local(row.created_at, zone).isoformat() if row.created_at else None,

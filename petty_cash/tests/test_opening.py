@@ -75,7 +75,7 @@ def test_the_days_draft_brings_its_values(client, shop):
 
     assert page["draft"] == {
         "id": str(draft.id), "status": "draft", "current_section": "sales", "completed_sections": ["opening"],
-        "xero_integrated": False, "publishing_status": "unpublished",
+        "xero_integrated": False, "publishing_status": "unpublished", "reopened_published": False,
     }
     assert page["cash_addition"] == 30.0 and page["withdrawal"] == "company"
 

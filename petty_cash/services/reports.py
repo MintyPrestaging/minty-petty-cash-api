@@ -30,6 +30,7 @@ from minty_db.models import (
 from petty_cash.days import entity_zone, local
 from petty_cash.money import cents
 from petty_cash.people import NAME_FIELDS, entity_subscriber, shown_name
+from petty_cash.services import reopen_snapshot
 
 
 def find_draft(entity_id, day, draft_id=None) -> Report | None:
@@ -200,6 +201,8 @@ def draft_payload(report: Report | None) -> dict | None:
         "completed_sections": list(report.completed_sections or []),
         "xero_integrated": bool(report.xero_integrated),
         "publishing_status": str(report.publishing_status) if report.publishing_status else None,
+        # reopened from Xero: Cancel edit puts it back while nothing has changed (owner, 2026-12-29)
+        "reopened_published": report.status == ReportStatus.DRAFT and reopen_snapshot.peek(report.id) is not None,
     }
 
 

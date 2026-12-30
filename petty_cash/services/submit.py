@@ -11,6 +11,9 @@ that no longer matches the count is refused, back to Cash Count (the owner's rul
 needs its reason at submit too; an expense line with no item or no amount goes back to Expenses; one
 transaction under a row lock; a report resubmitted after it was in Xero is no longer marked
 ``xero_integrated`` (``publishing_status`` / ``published_at`` stay, the record that it went there).
+
+A published report reopened and submitted again with nothing changed stays Published (owner,
+2026-12-29; ``reopen_snapshot``): no republish, no Xero call.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from minty_db.models import Report, ReportExpense
 
 from petty_cash.days import today
 from petty_cash.money import cents
+from petty_cash.services import reopen_snapshot
 from petty_cash.services.cash import NEGATIVE, difference, expected_cash
 from petty_cash.services.denominations import refresh_cash_stock
 from petty_cash.services.reports import future_date_error, last_submitted, log_history, till_total
@@ -107,8 +111,17 @@ def submit_report(report: Report, user) -> Report:
     with transaction.atomic():
         locked = Report.objects.select_for_update().get(id=report.id)
         _check(locked)
-        now = datetime.now(UTC)
         locked.closing_balance = closing_at_submit(locked)
+        kept = reopen_snapshot.take(locked)  # dropped either way: a changed report is submitted as before
+        if kept is not None and reopen_snapshot.matches(locked, kept):
+            reopen_snapshot.restore(locked, kept)
+            locked.save()
+            log_history(locked, user, action="submitted", field_changed="status", old_value="draft",
+                        new_value=locked.status)
+            refresh_cash_stock(locked.entity_id)
+            logger.info("Report %s submitted with no changes since its reopen: kept as %s", locked.id, locked.status)
+            return locked
+        now = datetime.now(UTC)
         locked.created_at = now
         locked.created_by = user.id
         sections = [s for s in (locked.completed_sections or []) if s not in ("ending", "submitted")]

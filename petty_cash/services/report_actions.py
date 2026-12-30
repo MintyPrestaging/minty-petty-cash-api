@@ -34,6 +34,7 @@ from minty_db.models import (
 
 from core.policy import Permission, can_delete_report, can_edit_report, has_permission
 from petty_cash.files import storage
+from petty_cash.services import reopen_snapshot
 from petty_cash.services.denominations import refresh_cash_stock
 from petty_cash.services.reports import is_stale_draft, log_history
 from petty_cash.xero import publish_record
@@ -79,7 +80,10 @@ def reopen_report(report: Report, user) -> Report:
     A failed publish is closed by the reopen (the user, 2026-12-29: the resubmitted report read
     "Publish failed" with no reason, since 39bf11c closes the old run's reasons): ``unpublished``
     when its record names nothing in Xero, else ``completed`` - published and changed since
-    (Updated). Either way the next publish sends every line; Xero updates what it already has."""
+    (Updated). Either way the next publish sends every line; Xero updates what it already has.
+
+    A report in Xero leaves a snapshot (``reopen_snapshot``): submitted again unchanged, or its edit
+    cancelled, it goes back to Published with no Xero call (owner, 2026-12-29)."""
     # a cashier reopens only the reports they created; a shop manager and up anyone's (owner, 2026-11-17)
     if not can_edit_report(user, report):
         raise ReportActionRefused("You do not have permission to edit this report.", 403)
@@ -93,6 +97,8 @@ def reopen_report(report: Report, user) -> Report:
         if newer_exists(locked):
             raise ReportActionRefused(NEWER_REOPEN, 400)
         was = str(locked.status)
+        if reopen_snapshot.in_xero(locked):
+            reopen_snapshot.keep(locked)
         locked.status = ReportStatus.DRAFT
         locked.current_section = "opening"
         locked.completed_sections = list(REOPEN_DONE)
@@ -108,6 +114,34 @@ def reopen_report(report: Report, user) -> Report:
         log_history(locked, user, action="reopened", field_changed="status", old_value=was, new_value="draft")
         refresh_cash_stock(locked.entity_id)
     logger.info("Report %s reopened as a draft (was_published=%s)", locked.id, bool(locked.xero_integrated))
+    return locked
+
+
+NOT_FROM_XERO = "This report wasn't published before it was reopened, so there's no edit to cancel."
+CHANGED_SINCE = "You've changed this report. Submit it to keep the changes."
+
+
+def cancel_edit(report: Report, user) -> Report:
+    """Cancel edit on a reopened published report (owner, 2026-12-29): back to Published, with no
+    Xero call, when nothing changed since the reopen. The steps save as they go, so a changed report
+    can't be put back: 409, and it stays a draft to submit."""
+    if not can_edit_report(user, report):
+        raise ReportActionRefused("You do not have permission to edit this report.", 403)
+    with transaction.atomic():
+        locked = Report.objects.select_for_update().get(id=report.id)
+        if locked.status != ReportStatus.DRAFT:
+            raise ReportActionRefused("This report isn't being edited.", 409)
+        entry = reopen_snapshot.take(locked)
+        if entry is None:
+            raise ReportActionRefused(NOT_FROM_XERO, 409)
+        if not reopen_snapshot.matches(locked, entry):  # the raise rolls the take back: the snapshot stays
+            raise ReportActionRefused(CHANGED_SINCE, 409)
+        reopen_snapshot.restore(locked, entry)
+        locked.save()
+        log_history(locked, user, action="reopened", field_changed="status", old_value="draft",
+                    new_value=locked.status)
+        refresh_cash_stock(locked.entity_id)
+    logger.info("Report %s: edit cancelled with no changes, kept as %s", locked.id, locked.status)
     return locked
 
 

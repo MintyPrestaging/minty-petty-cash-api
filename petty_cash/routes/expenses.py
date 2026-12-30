@@ -77,6 +77,7 @@ from petty_cash.services.expenses import (
     NOT_A_DRAFT,
     ExpenseRefused,
     add_expense,
+    archived_pick,
     checked_receipt,
     contacts_archived_in_xero,
     delete_expense,
@@ -243,6 +244,8 @@ def add_expense_line(request):
         supplier = find_supplier(entity_id, form.get("supplier_id"))
         if supplier is None:
             raise Refused("Choose a supplier from the list.", 422)
+        if (archived := archived_pick(supplier)) is not None:
+            raise Refused(archived, 422)
     account = find_account(entity_id, form.get("account_id"))
     if account is None:
         raise Refused("Choose an account code from the list.", 422)
@@ -368,6 +371,8 @@ def edit_expense_line(request, line_id: str):
         supplier = find_supplier(entity_id, form.get("supplier_id"))
         if supplier is None:
             raise Refused("Choose a supplier from the list.", 422)
+        if (archived := archived_pick(supplier, keep_id=line.contact_id)) is not None:
+            raise Refused(archived, 422)
     if form.get("account_id"):
         account = find_account(entity_id, form.get("account_id"), keep_id=line.account_id)
         if account is None:

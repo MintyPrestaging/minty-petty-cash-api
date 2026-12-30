@@ -117,6 +117,21 @@ def find_supplier(entity_id, value) -> XeroContactSync | None:
     return _by_public_id(company_suppliers(entity_id), "xero_contact_id", value)
 
 
+#: A supplier archived in Xero picked for a line (TESTING 2026-12-29; as Payment Request's bill).
+SUPPLIER_ARCHIVED = "{name} is archived in Xero. Pick another supplier, or restore it in Xero first."
+
+
+def archived_pick(supplier: XeroContactSync, keep_id=None) -> str | None:
+    """The sentence refusing ``supplier`` for a line when it is archived in Xero, else None.
+    ``keep_id``: the supplier the line is on now - kept, so a line already on it still saves and its
+    publish says it is archived (the user, 2026-12-11); only a new pick is refused."""
+    if keep_id is not None and supplier.id == keep_id:
+        return None
+    if XeroContactSync.objects.filter(id=supplier.id).filter(contact_archived_in_xero()).exists():
+        return SUPPLIER_ARCHIVED.format(name=supplier.name)
+    return None
+
+
 def find_account(entity_id, value, keep_id=None) -> AccountInfo | None:
     """The account a screen named. ``keep_id``: the account a line is on now - kept while the screen
     still names its Xero account, so an old line on a shared Xero account stays on its own account

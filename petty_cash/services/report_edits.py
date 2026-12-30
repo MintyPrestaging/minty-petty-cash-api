@@ -33,6 +33,7 @@ from core.policy import can_edit_report
 from petty_cash.files import storage
 from petty_cash.services.expenses import (
     ExpenseRefused,
+    archived_pick,
     checked_receipt,
     find_account,
     find_supplier,
@@ -182,6 +183,8 @@ def edit_expense_line(report: Report, line: ReportExpense, user, *, description=
         supplier = find_supplier(entity_id, supplier_id)
         if supplier is None:
             raise EditRefused("Choose a supplier from the list.", 422)
+        if (archived := archived_pick(supplier, keep_id=line.contact_id)) is not None:
+            raise EditRefused(archived, 422)
     if account_id is not None:
         account = find_account(entity_id, account_id, keep_id=line.account_id)
         if account is None:

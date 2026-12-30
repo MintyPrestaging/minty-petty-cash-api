@@ -332,6 +332,31 @@ def _same_transaction(found: dict, sent: dict, day) -> bool:
     return True
 
 
+def _same_invoice(found: dict, sent: dict) -> bool:
+    """Xero's invoice is what Minty would send: contact, dates, reference, currency and each line's
+    description, account code, tax and amount - its status and payments aside (Payment Request's
+    ``_same_invoice``)."""
+    if not (_same_id((found.get("Contact") or {}).get("ContactID"), sent["Contact"]["ContactID"])
+            and xero_date(found.get("DateString") or found.get("Date")) == date.fromisoformat(sent["Date"])
+            and xero_date(found.get("DueDateString") or found.get("DueDate")) == date.fromisoformat(sent["DueDate"])
+            and (found.get("Reference") or "") == sent["Reference"]
+            and (found.get("CurrencyCode") or sent["CurrencyCode"]) == sent["CurrencyCode"]):
+        return False
+    held, lines = found.get("LineItems") or [], sent["LineItems"]
+    return len(held) == len(lines) and all(
+        (h.get("Description") or "").strip() == (s.get("Description") or "").strip()
+        and str(h.get("AccountCode") or "") == str(s.get("AccountCode") or "")
+        and (h.get("TaxType") or "NONE") == (s.get("TaxType") or "NONE")
+        and _decimal(h.get("LineAmount")) == _decimal(s.get("LineAmount"))
+        for h, s in zip(held, lines, strict=True))
+
+
+def _paid(found: dict) -> bool:
+    """A payment or credit note against the invoice in Xero (Payment Request's ``_paid``)."""
+    return (str(found.get("Status") or "").upper() == "PAID" or (_decimal(found.get("AmountPaid")) or 0) > 0
+            or (_decimal(found.get("AmountCredited")) or 0) > 0 or bool(found.get("Payments")))
+
+
 def _same_transfer(found: dict, from_account, to_account, amount, day) -> bool:
     """Xero's transfer is what Minty would send: the two accounts, the amount and the day."""
     return (_same_id((found.get("FromBankAccount") or {}).get("AccountID"), from_account)
@@ -606,6 +631,39 @@ def cash_sales(run: Run, report: Report, lines, existing) -> tuple[int, int]:
             logger.error("Publish: Xero unreachable for the cash sales invoice: %s", exc)
             _module_error(run, label, "could not reach Xero, please try again", meta)
             return 0, 1
+        if response.status_code != 200 and existing_id and response.status_code in (400, 404):
+            # Xero won't update it: what Xero holds says why, as Payment Request's bill (the user,
+            # 2026-12-29: the two apps work alike) and Petty Cash's own bank transactions
+            logger.info("Publish: Xero would not update invoice %s: %s; reading what Xero holds", existing_id,
+                        response.status_code)
+            state, found = _read_entry(run, "Invoices", existing_id)
+            if state == "gone" and not run.recreate_gone:
+                logger.warning("Publish: invoice %s is gone from Xero; cash sales waits for Republish all",
+                               existing_id)
+                _module_error(run, label, XERO_DELETED, meta)
+                return 0, 1
+            if state == "gone":
+                logger.warning("Publish: invoice %s is gone from Xero; cash sales made again", existing_id)
+                fresh = {"Invoices": [{k: v for k, v in payload["Invoices"][0].items() if k != "InvoiceID"}]}
+                try:
+                    response = _create(run, "invoices:", fresh, existing_id,
+                                       lambda key: client.put("Invoices", run.access_token, run.org, fresh,
+                                                              extra_headers={"Idempotency-Key": key}))
+                except requests.RequestException as exc:
+                    logger.error("Publish: Xero unreachable making the cash sales invoice again: %s", exc)
+                    _module_error(run, label, "could not reach Xero, please try again", meta)
+                    return 0, 1
+            elif state == "here" and _same_invoice(found, payload["Invoices"][0]):
+                # paid (or locked) but already as Minty has it: nothing to change
+                logger.info("Publish: invoice %s is in Xero as Minty has it; cash sales left alone", existing_id)
+                _record(run, report, "invoices", existing_id, "INVOICE")
+                return 1, 0
+            elif state == "here":
+                logger.info("Publish: invoice %s differs in Xero (%s); refused", existing_id,
+                            "paid" if _paid(found) else "not changeable")
+                _module_error(run, label, XERO_HAS_PAYMENT if _paid(found) else XERO_NOT_CHANGEABLE, meta,
+                              status=response.status_code)
+                return 0, 1
         if response.status_code != 200:
             logger.error("Publish: Xero refused the cash sales invoice: %s %s", response.status_code,
                          client.one_line(response.text, 500))
